@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 
+from schauwerk.visual import representation
 from schauwerk.visual.representation import validate_representation_input
 from schauwerk.visual.standalone_editor import AI_HANDOFF_PROMPT, build_standalone_editor
 
@@ -32,7 +34,11 @@ def test_ai_handoff_guide_is_copyable_and_tool_agnostic(tmp_path) -> None:
     assert "Auftrag:\n[Hier den Inhalt einfügen]" in AI_HANDOFF_PROMPT
     assert "kanonischen Schauwerk-Repräsentationsformat" not in AI_HANDOFF_PROMPT
     assert "JSON-Canvas" not in AI_HANDOFF_PROMPT
-    assert len(AI_HANDOFF_PROMPT) < 1900
+    assert len(AI_HANDOFF_PROMPT) < 3600
+    assert "summary nur für zusätzlichen Erklärungswert" in AI_HANDOFF_PROMPT
+    assert "Maximiere Erkenntnisgewinn statt Vollständigkeit" in AI_HANDOFF_PROMPT
+    assert "Keine künstlichen Restgruppen" in AI_HANDOFF_PROMPT
+    assert "manuellen Zeilenumbrüche" in AI_HANDOFF_PROMPT
 
     example = AI_HANDOFF_PROMPT.split("```json\n", 1)[1].split("\n```", 1)[0]
     validated = validate_representation_input(json.loads(example))
@@ -46,3 +52,19 @@ def test_ai_handoff_guide_is_copyable_and_tool_agnostic(tmp_path) -> None:
     assert "https://" not in AI_HANDOFF_PROMPT
     assert "commonthing.net" not in AI_HANDOFF_PROMPT
     assert "erfinde" not in AI_HANDOFF_PROMPT.casefold()
+
+
+
+def test_ai_handoff_prompt_matches_representation_vocabulary() -> None:
+    intent_line = next(
+        line for line in AI_HANDOFF_PROMPT.splitlines() if line.startswith("Wähle intent")
+    )
+    assert set(re.findall(r"([a-z_]+) \(", intent_line)) == representation._SUPPORTED_INTENTS
+    for label, expected in (
+        ("Knotenarten: ", representation._SUPPORTED_NODE_KINDS),
+        ("Kantenarten: ", representation._SUPPORTED_EDGE_KINDS),
+    ):
+        line = next(
+            line for line in AI_HANDOFF_PROMPT.splitlines() if line.startswith("- " + label)
+        )
+        assert set(line.removeprefix("- " + label).removesuffix(".").split(", ")) == expected
