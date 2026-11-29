@@ -4642,8 +4642,17 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
         lines.extend(_svg_text_lines([caption], x=gx+18, y=gy+28, size=16,
                                      line_height=19, weight=600, color="#52606d"))
         lines.append("</g>")
-    # Every label is opaque, and the router certified both legs against every
-    # foreign label. Clip only the hidden connection through its own label.
+    # Use the same shared cutout contract as the interactive knowledge map.
+    protection_id = "native-clip-edge-label-protection"
+    holes = " ".join(
+        f"M {bx-2:.1f} {by-2:.1f} H {bx+bw+2:.1f} V {by+bh+2:.1f} H {bx-2:.1f} Z"
+        for _, _, (bx, by, bw, bh), _ in routes.values()
+    )
+    lines.append(
+        f'<clipPath id="{protection_id}" clipPathUnits="userSpaceOnUse">'
+        f'<path clip-rule="evenodd" d="M 0 0 H {width} V {height} H 0 Z {holes}"/>'
+        '</clipPath>'
+    )
     for edge in model["edges"]:
         eid, kind = edge["id"], edge["kind"]
         first, second, rect, label_lines = routes[eid]
@@ -4653,18 +4662,21 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
         color, dash, stroke = _EDGE_STYLE[kind]
         arrow = "" if kind == "association" else f' marker-end="url(#native-arrow-{kind})"'
         dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
-        clip_id = f"native-adaptive-edge-{eid}"
+        source_lane, source_max = port_lane(edge["from"], eid)
+        target_lane, target_max = port_lane(edge["to"], eid)
+        points = ";".join(f"{px:.1f},{py:.1f}" for px, py in (*first.points, *second.points))
         lines.extend((
             f'<g id="native-edge-{_xml_escape(eid)}" data-source-kind="edge" '
             f'data-source-id="{_xml_escape(eid)}" data-kind="{kind}" '
-            'data-route="adaptive-label-waypoint">',
+            'data-route="adaptive-label-waypoint" '
+            f'data-adaptive-entry="{first.to_side}" data-adaptive-exit="{second.from_side}" '
+            f'data-adaptive-source-lane="{source_lane}" data-adaptive-source-max="{source_max}" '
+            f'data-adaptive-target-lane="{target_lane}" data-adaptive-target-max="{target_max}" '
+            f'data-route-points="{points}">',
             f'<title>{_xml_escape(edge["label"])}</title>',
-            f'<clipPath id="{_xml_escape(clip_id)}"><path clip-rule="evenodd" '
-            f'd="M 0 0 H {width} V {height} H 0 Z M {bx} {by} H {bx+bw} '
-            f'V {by+bh} H {bx} Z"/></clipPath>',
             f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke}" '
             f'stroke-linejoin="round" stroke-linecap="round" '
-            f'clip-path="url(#{_xml_escape(clip_id)})"{dash_attr}{arrow}/>',
+            f'clip-path="url(#{protection_id})"{dash_attr}{arrow}/>',
             f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="9" fill="#f8fafc"/>',
         ))
         lines.extend(_svg_text_lines(label_lines, x=bx+bw/2, y=by+18,

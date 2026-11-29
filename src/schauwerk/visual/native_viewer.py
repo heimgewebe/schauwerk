@@ -33,7 +33,11 @@ from .json_fidelity import (
     assert_javascript_roundtrip_json_numbers,
     parse_json_with_unique_object_members,
 )
-from .native_diagram import render_native_diagram, render_native_editing_document
+from .native_diagram import (
+    render_adaptive_knowledge_map,
+    render_native_diagram,
+    render_native_editing_document,
+)
 from .native_document import (
     MAX_NATIVE_ABS_COORDINATE,
     MAX_NATIVE_EDGES,
@@ -341,6 +345,7 @@ def build_native_viewer(
     *,
     serve_binding: str = "127.0.0.1-only",
     public_base_path: str = "",
+    adaptive_preview: bool = False,
 ) -> dict[str, object]:
     """Build one deterministic, fully local interaction bundle.
 
@@ -375,6 +380,8 @@ def build_native_viewer(
 
     document_mode = source.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
     if document_mode:
+        if adaptive_preview:
+            raise NativeViewerError("adaptive preview requires a knowledge-map representation")
         try:
             canvas = editing_document_to_json_canvas(source)
             model = json_canvas_to_editing_document(
@@ -387,7 +394,8 @@ def build_native_viewer(
         semantic_mode = "editable-document"
     else:
         model = validate_representation_input(source)
-        svg = render_native_diagram(model)
+        svg = (render_adaptive_knowledge_map(model) if adaptive_preview
+               else render_native_diagram(model))
         semantic_filename = "representation.json"
         semantic_mode = "read-only"
     svg_payload = svg.encode("utf-8")

@@ -1226,7 +1226,8 @@ const inputDigest = svg.dataset.inputDigest || "";
 if (!/^[0-9a-f]{64}$/.test(inputDigest)) {
   throw new Error("Native viewer input digest is missing or invalid");
 }
-const STORAGE_KEY = `schauwerk.native-viewer.layout.v1.${inputDigest}`;
+const adaptivePreview = !documentMode && svg.dataset.layout === "adaptive-preview";
+const STORAGE_KEY = `schauwerk.native-viewer.layout.v1.${inputDigest}${adaptivePreview ? ".adaptive" : ""}`;
 const nodes = new Map();
 const baseTransforms = new Map();
 const edges = new Map();
@@ -1609,6 +1610,20 @@ function applyAllNodeTransforms() {
   } finally {
     bulkEdgeUpdate = false;
   }
+  if (adaptivePreview) {
+    if (!refreshAdaptiveRoutes()) {
+      // Stored coordinates are a proposal, not authority to corrupt the graph.
+      overrides = Object.create(null);
+      bulkEdgeUpdate = true;
+      try {
+        for (const id of nodes.keys()) applyNodeTransform(id);
+      } finally { bulkEdgeUpdate = false; }
+      refreshAdaptiveRoutes();
+      persistOverrides();
+      setStatus("Gespeicherte Positionen nicht konfliktfrei · zurückgesetzt");
+    }
+    return;
+  }
   const unchangedSmartCanvas = documentMode && routingMode() === "smart" &&
     [...nodes.keys()].every(sourceId => {
       const offset = nodeOffset(overrides, sourceId, documentOffsetBudget);
@@ -1644,7 +1659,7 @@ function applyAllNodeTransforms() {
 
 function nodeBoundsInSvg(node) {
   const geometryElement = (
-    documentMode &&
+    (documentMode || adaptivePreview) &&
     node.dataset.sourceKind === "node"
       ? Array.from(node.children).find((child) => child instanceof SVGRectElement)
       : null
@@ -2168,6 +2183,86 @@ function refreshProcessLocalSelfLoops() {
   }
 }
 
+// The adaptive graph uses fixed label waypoints and one shared clip. Never
+// silently move labels off their own route or publish a partial replan.
+function refreshAdaptiveRoutes() {
+  const frame = svg.viewBox.baseVal;
+  const cards = [...nodes.keys()].map(id => {
+    const b = liveBounds(id);
+    return b && {id, type: "text", x: b.x, y: b.y, width: b.width, height: b.height};
+  });
+  if (cards.some(card => !card)) return false;
+  const byId = new Map(cards.map(card => [card.id, card]));
+  const labels = new Map([...edges].map(([id, edge]) => [id, {
+    id: "label:" + id, type: "text",
+    x: Number(edge.labelRect.getAttribute("x")),
+    y: Number(edge.labelRect.getAttribute("y")),
+    width: Number(edge.labelRect.getAttribute("width")),
+    height: Number(edge.labelRect.getAttribute("height")),
+  }]));
+  const headers = [...svg.querySelectorAll('[data-source-kind="group"] > rect')].map((r,i) => ({
+    id: "header:" + i, type: "text", x: Number(r.getAttribute("x")),
+    y: Number(r.getAttribute("y")), width: Number(r.getAttribute("width")), height: 44,
+  }));
+  const overlap = (a,b,pad=0) => a.x < b.x+b.width+pad && a.x+a.width+pad > b.x &&
+    a.y < b.y+b.height+pad && a.y+a.height+pad > b.y;
+  const moved = new Set(cards.filter(card => {
+    const off = nodeOffset(overrides, card.id, documentOffsetBudget);
+    return off.x !== 0 || off.y !== 0;
+  }).map(card => card.id));
+  const blockers = [...cards, ...labels.values(), ...headers];
+  if (moved.size && cards.some(card => moved.has(card.id) &&
+      (card.x < frame.x || card.y < frame.y+112 ||
+       card.x+card.width > frame.x+frame.width || card.y+card.height > frame.y+frame.height ||
+       blockers.some(other => other.id !== card.id && overlap(card,other,12))))) return false;
+  const planned = new Map(), prior = [];
+  for (const [id, edge] of edges) {
+    const source = byId.get(edge.from), target = byId.get(edge.to), label = labels.get(id);
+    if (!source || !target || !label) return false;
+    const points = edge.baseRoutePoints || [];
+    const affected = moved.has(edge.from) || moved.has(edge.to) || (
+      moved.size && (!points.length || cards.some(card => moved.has(card.id) &&
+        overlap(card, {
+          x: Math.min(...points.map(p=>p[0])), y: Math.min(...points.map(p=>p[1])),
+          width: Math.max(...points.map(p=>p[0]))-Math.min(...points.map(p=>p[0])),
+          height: Math.max(...points.map(p=>p[1]))-Math.min(...points.map(p=>p[1])),
+        }, 12))));
+    let path = edge.basePath, routePoints = points;
+    if (affected) {
+      const d = edge.element.dataset;
+      const first = smartEdgeGeometry(source,label,blockers,{
+        toSide:d.adaptiveEntry, lane:Number(d.adaptiveSourceLane),
+        maxLane:Number(d.adaptiveSourceMax), _useRailReservation:false,
+        priorRoutes:prior.slice(-12),
+      });
+      if (!first?.collisionFree) return false;
+      const second = smartEdgeGeometry(label,target,blockers,{
+        fromSide:d.adaptiveExit, lane:Number(d.adaptiveTargetLane),
+        maxLane:Number(d.adaptiveTargetMax), _useRailReservation:false,
+        priorRoutes:[...prior.slice(-11),{from:edge.from,to:label.id,points:first.points}],
+      });
+      if (!second?.collisionFree) return false;
+      routePoints = [...first.points,...second.points];
+      if (routePoints.some(([x,y])=>x<frame.x||y<frame.y||
+          x>frame.x+frame.width||y>frame.y+frame.height)) return false;
+      path = first.path + " L " + second.points[0].map(n=>n.toFixed(1)).join(" ") +
+        " " + second.path.trim().split(/\s+/).slice(3).join(" ");
+    }
+    planned.set(id,{path,routePoints});
+    prior.push({from:edge.from,to:edge.to,points:routePoints});
+  }
+  for (const [id, plan] of planned) {
+    const edge = edges.get(id);
+    edge.path.setAttribute("d",plan.path);
+    edge.hitPath.setAttribute("d",plan.path);
+    edge.routePoints = plan.routePoints;
+    resetEdgeLabel(edge);
+    placeLiveEdgeConflict(edge,false);
+  }
+  refreshSharedLabelCutout();
+  return true;
+}
+
 function relocateLiveEdgeLabels() {
   // Other native representation kinds keep their existing routing contract.
   if (!documentMode && !knowledgeMapOverview) {
@@ -2634,6 +2729,10 @@ function rollbackSmartDragPreview(drag) {
 }
 function rollbackDragNode(drag) {
   setNodeOffset(drag.sourceId, drag.rollbackOffset.x, drag.rollbackOffset.y);
+  if (adaptivePreview) {
+    applyAllNodeTransforms();
+    return;
+  }
   if (!drag.previewOriginals) {
     applyNodeTransform(drag.sourceId);
   } else {
@@ -2661,6 +2760,19 @@ function rollbackDragNode(drag) {
   }
 }
 function updateIncidentEdges(sourceId) {
+  if (adaptivePreview) {
+    // Defer the bounded, atomic plan to pointer release. The original
+    // routes remain visible as an explicitly pending drag preview.
+    if (gesture?.kind === "drag") {
+      for (const edge of edges.values()) {
+        edge.element.dataset.routingPending = "true";
+        edge.path.setAttribute("stroke-dasharray", "4 6");
+      }
+    } else {
+      applyAllNodeTransforms();
+    }
+    return;
+  }
   if (documentMode && routingMode() === "smart") {
     const liveNodes = nodeModelsAtLiveCoordinates();
     const nodeById = new Map(liveNodes.map(node => [node.id, node]));
@@ -2840,6 +2952,7 @@ function constrainNodeToCanvas(sourceId) {
   }
 
   let changed = constrainBoundsOffset(sourceId, nodeBounds, box);
+  if (adaptivePreview) return changed;
   if (changed) nodeBounds = nodeBoundsInSvg(node) || nodeBounds;
 
   const incidentBounds = incidentEdgeBoundsInSvg(sourceId);
@@ -4216,7 +4329,7 @@ viewport.addEventListener("pointermove", (event) => {
         : null;
       expandSmartCanvasToFitRoutes({ previewEdges });
     }
-    setStatus(gesture?.previewOriginals
+    setStatus(adaptivePreview || gesture?.previewOriginals
       ? "Schnelle Kantenvorschau · intelligente Führung folgt nach Loslassen"
       : "Position geändert · Verbindungen angepasst");
   }
@@ -4240,7 +4353,14 @@ function finishPointer(event) {
       pointerMovedNode = false;
       setStatus("Verschieben abgebrochen");
     } else if (endedGesture.moved) {
-      if (documentEditorHosted) {
+      if (adaptivePreview) {
+        if (refreshAdaptiveRoutes()) {
+          if (persistOverrides()) setStatus("Position lokal gespeichert · Kanten neu geroutet");
+        } else {
+          rollbackDragNode(endedGesture);
+          setStatus("Position nicht konfliktfrei · Verschieben zurückgenommen");
+        }
+      } else if (documentEditorHosted) {
         if (endedGesture.previewOriginals) {
           // native-document-change only saves the draft. An uncertified dense
           // preview requires the hosted renderer to rebuild the saved source.
