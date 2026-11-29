@@ -3083,7 +3083,7 @@ function updateDocumentToolbarState() {
 }
 
 function updateRelationFocus() {
-  if (!documentMode) return;
+  if (!documentMode && !adaptivePreview) return;
   const chosenNode = selectedId && nodes.has(selectedId) ? selectedId : null;
   const chosenEdge = selectedEdgeId && edges.has(selectedEdgeId) ? selectedEdgeId : null;
   const active = relationFocusEnabled && Boolean(chosenNode || chosenEdge);
@@ -3254,7 +3254,7 @@ function matchingSearchNodes() {
     const node = nodes.get(sourceId);
     const label = node?.querySelector("title")?.textContent || "";
     const model = sourceModel.nodes.find(item => String(item.id) === sourceId);
-    return [sourceId, label, model?.label, model?.text, model?.source?.text]
+    return [sourceId, label, model?.label, model?.summary, model?.text, model?.source?.text]
       .some(value => String(value || "").toLocaleLowerCase("de").includes(query));
   });
 }
@@ -4047,10 +4047,15 @@ function setHybridPreview(enabled) {
   setStatus(on ? "HTML-Vorschau aktiv · schreibgeschützt" : "Zurück zu Native");
 }
 if (viewModeControls instanceof HTMLDetailsElement) {
-  viewModeControls.hidden = !(hybridPreview || documentMode);
+  viewModeControls.hidden = !(hybridPreview || documentMode || adaptivePreview);
 }
-if (navigationMenu instanceof HTMLElement) navigationMenu.hidden = !documentMode;
-if (documentMode) {
+if (navigationMenu instanceof HTMLElement) navigationMenu.hidden = !documentMode && !adaptivePreview;
+// Keep every obstacle measurable in the adaptive drag planner. Dimming
+// and on-demand labels preserve geometry; strict display:none does not.
+if (adaptivePreview && onlyRelevantButton instanceof HTMLButtonElement) {
+  onlyRelevantButton.hidden = true;
+}
+if (documentMode || adaptivePreview) {
   nodeSearch?.addEventListener("input", updateSearchStatus);
   nodeSearchNext?.addEventListener("click", findNextNode);
   nodeSearch?.addEventListener("keydown", event => {

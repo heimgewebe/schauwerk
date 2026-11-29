@@ -125,6 +125,35 @@ try {
   document.querySelector("#resetLayout").click();
   if(node.hasAttribute("transform") || path.getAttribute("d")!==base ||
      clip.getAttribute("d")!==clipBase) throw Error("reset did not restore base geometry");
+  // Reuse the native viewer's navigation, without changing the saved layout
+  // or hiding obstacles from the adaptive routing planner.
+  const navigation=document.querySelector(".view-mode-controls");
+  if(navigation.hidden)throw Error("adaptive search menu hidden");
+  const search=document.querySelector("#nodeSearch");
+  navigation.open=true;
+  search.value="Offene Kinder- und Jugendarbeit";
+  search.dispatchEvent(new Event("input",{bubbles:true}));
+  document.querySelector("#nodeSearchNext").click();
+  if(!node.classList.contains("is-selected"))throw Error("search did not select OKJA");
+  if(new DOMMatrixReadOnly(getComputedStyle(canvas).transform).a<.89)
+    throw Error("search did not zoom to readable detail");
+  document.querySelector("#focusRelations").click();
+  const expected=new Set([...svg.querySelectorAll('[data-source-kind="edge"]')]
+    .filter(g=>!g.classList.contains("is-muted")).map(g=>g.dataset.sourceId));
+  if(!svg.classList.contains("is-relation-focused")||expected.size===0||expected.size>=45)
+    throw Error("relation focus did not reduce visual noise");
+  if(!expected.has("e_okja_jugend"))throw Error("relation focus lost direct relation");
+  if([...svg.querySelectorAll('[data-source-kind="node"]')].some(g=>getComputedStyle(g).display==="none"))
+    throw Error("focus removed routing obstacles");
+  if(!document.querySelector("#onlyRelevant").hidden)throw Error("unsafe strict filter exposed");
+  document.querySelector("#labelsOnDemand").click();
+  if(!canvas.classList.contains("is-labels-on-demand"))throw Error("label declutter not active");
+  document.querySelector("#focusRelations").click();
+  document.querySelector("#labelsOnDemand").click();
+  if(svg.classList.contains("is-relation-focused")||canvas.classList.contains("is-labels-on-demand"))
+    throw Error("view controls did not restore full map");
+  if(path.getAttribute("d")!==base||node.hasAttribute("transform"))
+    throw Error("view controls changed geometry");
   document.documentElement.dataset.adaptiveProbe="pass";
 } catch(error) {
   document.documentElement.dataset.adaptiveProbeError=String(error);
