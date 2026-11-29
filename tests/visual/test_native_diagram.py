@@ -10514,3 +10514,48 @@ def test_knowledge_map_relation_labels_prefer_complete_words() -> None:
         span.text or "" for text in edge.findall(f"{{{SVG_NAMESPACE}}}text") for span in text
     )
     assert rendered == raw["edges"][0]["label"]
+
+
+def test_knowledge_map_expands_narrow_corridor_for_complete_words() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = [
+        {"id": "principles", "label": "Grundprinzipien"},
+        {"id": "practice", "label": "Praxis"},
+        {"id": "goals", "label": "Ziele"},
+    ]
+    raw["nodes"] = [
+        {"id": "voluntary", "label": "Freiwilligkeit", "kind": "concept", "group": "principles"},
+        {"id": "space", "label": "Freiräume", "kind": "concept", "group": "practice"},
+        {"id": "autonomy", "label": "Selbstbestimmung", "kind": "concept", "group": "goals"},
+    ]
+    raw["edges"] = [
+        {"id": "choice", "from": "voluntary", "to": "space",
+         "label": "sichert Wahlmöglichkeiten", "kind": "flow"},
+        {"id": "agency", "from": "space", "to": "autonomy",
+         "label": "eröffnet Handlungsspielräume", "kind": "flow"},
+    ]
+    root = _parse(render_native_diagram(raw))
+    node_boxes = {}
+    label_boxes = {}
+    for element in root.iter():
+        kind = element.get("data-source-kind")
+        element_id = element.get("data-source-id")
+        if kind == "node":
+            node_boxes[element_id] = _rect_box(element.find(f"{{{SVG_NAMESPACE}}}rect"))
+        elif kind == "edge":
+            expected = next(edge["label"] for edge in raw["edges"] if edge["id"] == element_id)
+            text = element.find(f"{{{SVG_NAMESPACE}}}text")
+            rect = element.find(f"{{{SVG_NAMESPACE}}}rect")
+            assert text is not None and rect is not None
+            assert " ".join(span.text or "" for span in text) == expected
+            assert float(text.attrib["font-size"]) >= 14
+            label_boxes[element_id] = _rect_box(rect)
+    assert len(label_boxes) == 2
+    assert len(node_boxes) == 3
+    assert all(
+        not _boxes_overlap(label, node)
+        for label in label_boxes.values() for node in node_boxes.values()
+    )
+    assert not _boxes_overlap(label_boxes["choice"], label_boxes["agency"])
+    assert node_boxes["space"][0] - node_boxes["voluntary"][0] > 376
+    assert node_boxes["autonomy"][0] - node_boxes["space"][0] > 376

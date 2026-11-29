@@ -909,6 +909,72 @@ def _knowledge_map_centered_columns(
     return [column for column in result if column is not None]
 
 
+def _knowledge_map_expand_label_corridors(
+    model: Mapping[str, Any],
+    positions: dict[str, tuple[int, int]],
+    regions: list[tuple[str | None, str, int, int, int, int]],
+    width: int,
+) -> tuple[dict[str, tuple[int, int]], list[tuple[str | None, str, int, int, int, int]], int]:
+    """Reserve actual space for a bounded full-word label before routing.
+
+    Only narrow cross-column relations with otherwise lost text can widen a
+    column boundary. Existing readable plans keep their established geometry.
+    The router sees the shifted positions and regions, not a cosmetic overlay.
+    """
+    if model["intent"] != "knowledge_map" or not positions:
+        return positions, regions, width
+    # Group regions may be empty; retain their slots and relative order.
+    starts = sorted(
+        {region[2] + (_GROUP_WIDTH - _NODE_WIDTH) // 2 for region in regions}
+        if regions else {x for x, _ in positions.values()}
+    )
+    ranks = {x: i for i, x in enumerate(starts)}
+    extra = [0] * max(0, len(starts) - 1)
+    for edge in model["edges"]:
+        sx, _ = positions[str(edge["from"])]
+        tx, _ = positions[str(edge["to"])]
+        if sx == tx or edge["kind"] == "feedback":
+            continue
+        left, right = sorted((ranks[sx], ranks[tx]))
+        if right != left + 1:
+            continue
+        label = " ".join(str(edge["label"]).split())
+        metrics = _edge_label_metrics(edge, positions, "knowledge_map")
+        if " ".join(metrics.lines) == label:
+            continue
+        # The same bounded word planner used for rendering must fit the
+        # proposed rectangle. Do not expand for pathological labels.
+        for size in (15, 14, 13, 12):
+            needed = math.ceil(max(
+                (_estimated_wrap_width(word, size=size) for word in label.split()),
+                default=0,
+            )) + 20
+            needed = max(needed, _DIAGONAL_LABEL_MIN_WIDTH)
+            if needed > _DIAGONAL_LABEL_MAX_WIDTH:
+                continue
+            lines = _whole_word_lines(label, size=size, max_width=needed - 16)
+            if not _word_lines_fit(lines, size=size, max_width=needed - 16, limit=3):
+                continue
+            actual_gap = abs(tx - sx) - _NODE_WIDTH
+            extra[left] = max(extra[left], needed + 8 - actual_gap)
+            break
+    if not any(extra):
+        return positions, regions, width
+    shifts = [0]
+    for amount in extra:
+        shifts.append(shifts[-1] + amount)
+    moved = {
+        node_id: (x + shifts[ranks[x]], y)
+        for node_id, (x, y) in positions.items()
+    }
+    moved_regions = [
+        (group_id, label, x + shifts[ranks[x + (_GROUP_WIDTH - _NODE_WIDTH) // 2]],
+         y, region_width, region_height)
+        for group_id, label, x, y, region_width, region_height in regions
+    ]
+    return moved, moved_regions, width + shifts[-1]
+
+
 def _layout(
     model: Mapping[str, Any],
 ) -> tuple[dict[str, tuple[int, int]], list[tuple[str | None, str, int, int, int, int]], int, int]:
@@ -1213,6 +1279,13 @@ def _edge_label_metrics(
         # Preserve short words on narrow relation corridors.
         words = str(edge["label"]).split()
         if words:
+            # When the real corridor can hold a full-size word, prefer its
+            # measured box to the legacy character-count width estimate.
+            measured = math.ceil(max(
+                _estimated_wrap_width(word, size=size) for word in words
+            )) + 2 * clip_padding + 4
+            if width_cap > 118 and measured <= width_cap:
+                width = max(width, measured)
             while (
                 size > 12
                 and max(_estimated_wrap_width(word, size=size) for word in words)
@@ -1251,10 +1324,39 @@ def _edge_label_metrics(
             size, lines = fitted
             line_height = max(14, size + 2)
         else:
-            lines = tuple(_word_safe_fallback(
-                _whole_word_lines(label_value, size=size, max_width=inner_width),
-                size=size, max_width=inner_width, limit=2,
-            ))
+            # A narrow direct corridor is not a text budget. If no complete
+            # plan fits, offer the collision/placement machinery a wider
+            # canonical rectangle before falling back to explicit overflow.
+            # Keep the existing absolute label cap and bounded search.
+            for font_size in (15, 14, 13, 12):
+                words = label_value.split()
+                minimum = max(
+                    (_estimated_wrap_width(word, size=font_size) for word in words),
+                    default=0,
+                )
+                expanded = max(width, math.ceil(minimum) + 2 * clip_padding + 4)
+                absolute_cap = (
+                    _FEEDBACK_LABEL_WIDTH if feedback_label
+                    else _VERTICAL_LABEL_MAX_WIDTH if vertical
+                    else _DIAGONAL_LABEL_MAX_WIDTH
+                )
+                if expanded > min(absolute_cap, width_cap):
+                    continue
+                candidate = _whole_word_lines(
+                    label_value, size=font_size, max_width=expanded - 2 * clip_padding,
+                )
+                if _word_lines_fit(
+                    candidate, size=font_size,
+                    max_width=expanded - 2 * clip_padding, limit=3,
+                ):
+                    width, size, lines = expanded, font_size, tuple(candidate)
+                    line_height = max(14, size + 2)
+                    break
+            else:
+                lines = tuple(_word_safe_fallback(
+                    _whole_word_lines(label_value, size=size, max_width=inner_width),
+                    size=size, max_width=inner_width, limit=2,
+                ))
     base_height = (
         _NARRATIVE_LABEL_BASE_HEIGHT
         if intent == "narrative"
@@ -4337,6 +4439,9 @@ def render_native_diagram(
 
     model = _normalized_input(value)
     positions, regions, width, height = _layout(model)
+    positions, regions, width = _knowledge_map_expand_label_corridors(
+        model, positions, regions, width,
+    )
     intent = str(model["intent"])
     if _process_group_gap_extra:
         # Only a failed grouped side-port plan invokes this internal retry.
