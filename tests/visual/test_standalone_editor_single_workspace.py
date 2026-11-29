@@ -1358,7 +1358,16 @@ const wait = async (predicate, label) => {
     )
 
 
-def test_adaptive_hosted_workspace_export_and_reload(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("fixture", "node_id", "edge_id"),
+    [
+        ("docs/operators/fixtures/golden/system-landscape-v1.json", "world", "land01"),
+        ("tests/fixtures/okja-knowledge-map-v1.json", "okja", "e_okja_jugend"),
+    ],
+)
+def test_adaptive_hosted_workspace_export_and_reload(
+    tmp_path: Path, fixture: str, node_id: str, edge_id: str,
+) -> None:
     if os.environ.get("CI") and sys.version_info[:2] != (3, 12):
         pytest.skip("hosted browser regression runs on the Python 3.12 lane")
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
@@ -1369,7 +1378,7 @@ def test_adaptive_hosted_workspace_export_and_reload(tmp_path: Path) -> None:
     output = tmp_path / "editor"
     build_standalone_editor(output)
     root = Path(__file__).resolve().parents[2]
-    raw = json.loads((root / "docs/operators/fixtures/golden/system-landscape-v1.json").read_text())
+    raw = json.loads((root / fixture).read_text())
     probe = r"""
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,message) {
@@ -1394,8 +1403,8 @@ try {
       "adaptive hosted frame not ready");
   const d=frame.contentDocument,w=frame.contentWindow;
   const svg=d.querySelector("#nativeDiagram");
-  const node=svg.querySelector('[data-source-id="world"][data-source-kind="node"]');
-  const edge=svg.querySelector('[data-source-id="land01"][data-source-kind="edge"]');
+  const node=svg.querySelector('[data-source-id="__NODE__"][data-source-kind="node"]');
+  const edge=svg.querySelector('[data-source-id="__EDGE__"][data-source-kind="edge"]');
   const path=edge.querySelector(":scope > path");
   if(phase!=="reload") {
     const base=path.getAttribute("d");
@@ -1438,9 +1447,9 @@ try {
   const out=new DOMParser().parseFromString(payload,"image/svg+xml");
   if(out.querySelector("parsererror") || out.documentElement.dataset.layout!=="adaptive-preview")
     throw Error("download is not adaptive SVG");
-  if(out.querySelector('[data-source-id="world"]').getAttribute("transform")!==node.getAttribute("transform"))
+  if(out.querySelector('[data-source-id="__NODE__"]').getAttribute("transform")!==node.getAttribute("transform"))
     throw Error("download lost position");
-  if(out.querySelector('[data-source-id="land01"] > path').getAttribute("d")!==path.getAttribute("d"))
+  if(out.querySelector('[data-source-id="__EDGE__"] > path').getAttribute("d")!==path.getAttribute("d"))
     throw Error("download lost route");
   if(out.querySelector("path.native-edge-hit"))throw Error("download retains viewer-only hit path");
   if(phase!=="reload") {
@@ -1454,7 +1463,9 @@ try {
   document.documentElement.dataset.adaptiveHostedError=String(error);
   document.documentElement.dataset.adaptiveHosted="fail";
 }
-""".replace("__SOURCE__",json.dumps(raw,ensure_ascii=False))
+""".replace("__SOURCE__",json.dumps(raw,ensure_ascii=False)).replace(
+        "__NODE__", node_id
+    ).replace("__EDGE__", edge_id)
     index_path = output / "index.html"
     index = index_path.read_text(encoding="utf-8")
     (output / "adaptive-hosted-probe.js").write_text(probe, encoding="utf-8")

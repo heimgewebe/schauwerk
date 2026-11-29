@@ -4583,15 +4583,24 @@ def render_adaptive_knowledge_map(
                 if (rect[0] < 16 or rect[1] < 112 or rect[0]+label_width > width-16
                         or rect[1]+label_height > height-16):
                     continue
-                if any(overlaps(rect, box(n)) for n in obstacles):
-                    continue
-                if any(_process_svg_path_hits_box(r.path, rect, padding=8)
-                       for r1, r2, _, _ in routes.values() for r in (r1, r2)):
-                    continue
                 cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
                 cost += .4 * math.dist((cx,cy), mid)
                 candidates.append((cost, cx, cy, rect))
-        for _, cx, cy, rect in sorted(candidates)[:32]:
+        # Sort cheap geometric candidates first. Only certify the prefix
+        # actually considered for routing; the ordering and 32-valid-candidate
+        # limit are unchanged from the exhaustive collision-first search.
+        obstacle_boxes = tuple(box(n) for n in obstacles)
+        prior_paths = tuple(r.path for r1, r2, _, _ in routes.values() for r in (r1, r2))
+        valid_candidates = 0
+        for _, cx, cy, rect in sorted(candidates):
+            check_budget()
+            if any(overlaps(rect, b) for b in obstacle_boxes):
+                continue
+            if any(_process_svg_path_hits_box(path, rect, padding=8) for path in prior_paths):
+                continue
+            valid_candidates += 1
+            if valid_candidates > 32:
+                break
             label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
                      "width": label_width, "height": label_height}
             sides = sorted(
