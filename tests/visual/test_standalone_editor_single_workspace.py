@@ -28,12 +28,13 @@ def _run_workspace_browser_probe(
     error_key: str,
     *,
     timeout_seconds: float,
+    handler_class: type[_EditorRequestHandler] = _EditorRequestHandler,
 ) -> None:
     """Wait for the probe, not for unrelated external iframe load completion."""
     from websockets.sync.client import connect
 
     server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(_EditorRequestHandler, directory=str(output))
+        ("127.0.0.1", 0), partial(handler_class, directory=str(output))
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1354,4 +1355,112 @@ const wait = async (predicate, label) => {
     _run_workspace_browser_probe(
         chrome, output, tmp_path, width, height,
         "mobileBar320Smoke", "mobileBar320Error", timeout_seconds=12,
+    )
+
+
+def test_adaptive_hosted_workspace_export_and_reload(tmp_path: Path) -> None:
+    if os.environ.get("CI") and sys.version_info[:2] != (3, 12):
+        pytest.skip("hosted browser regression runs on the Python 3.12 lane")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if chrome is None:
+        if os.environ.get("CI"):
+            pytest.fail("Chrome required for hosted adaptive workspace")
+        pytest.skip("Chrome unavailable")
+    output = tmp_path / "editor"
+    build_standalone_editor(output)
+    root = Path(__file__).resolve().parents[2]
+    raw = json.loads((root / "tests/fixtures/okja-knowledge-map-v1.json").read_text())
+    probe = r"""
+const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+async function waitFor(fn,message) {
+  for(let i=0;i<1800;i++) {
+    if(fn())return;
+    await pause(25);
+  }
+  throw Error(message + " · "+document.querySelector("#status")?.textContent);
+}
+try {
+  const phase=sessionStorage.getItem("adaptive-hosted-phase");
+  if(phase==="reload") {
+    await waitFor(()=>!document.querySelector("#restoreButton").hidden,"draft not available");
+    document.querySelector("#restoreButton").click();
+  } else {
+    document.querySelector("#sourceInput").value=JSON.stringify(__SOURCE__);
+    document.querySelector("#openPasteButton").click();
+  }
+  const frame=document.querySelector("#editorFrame");
+  await waitFor(()=>frame.contentDocument?.querySelector("#nativeDiagram")?.dataset.layout==="adaptive-preview"
+      &&frame.contentDocument.querySelector("#nativeCanvas")?.style.transform.includes("scale("),
+      "adaptive hosted frame not ready");
+  const d=frame.contentDocument,w=frame.contentWindow;
+  const svg=d.querySelector("#nativeDiagram");
+  const node=svg.querySelector('[data-source-id="okja"][data-source-kind="node"]');
+  const edge=svg.querySelector('[data-source-id="e_okja_jugend"][data-source-kind="edge"]');
+  const path=edge.querySelector(":scope > path");
+  if(phase!=="reload") {
+    const base=path.getAttribute("d");
+    w.Element.prototype.setPointerCapture=function(){};
+    w.Element.prototype.releasePointerCapture=function(){};
+    const fire=(target,type,x,y)=>target.dispatchEvent(new w.PointerEvent(type,{
+      bubbles:true,pointerId:11,pointerType:"mouse",isPrimary:true,
+      clientX:x,clientY:y,button:0,buttons:type==="pointerup"?0:1,
+    }));
+    const viewport=d.querySelector("#nativeViewport"),canvas=d.querySelector("#nativeCanvas");
+    for(const [dx,dy] of [[20,0],[-20,0],[0,20],[0,-20],[30,30],[-30,-30]]) {
+      const r=node.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;
+      const scale=new w.DOMMatrixReadOnly(w.getComputedStyle(canvas).transform).a;
+      fire(node,"pointerdown",x,y);
+      fire(viewport,"pointermove",x+dx*scale,y+dy*scale);
+      fire(viewport,"pointerup",x+dx*scale,y+dy*scale);
+      if(node.hasAttribute("transform"))break;
+    }
+    if(!node.hasAttribute("transform")||path.getAttribute("d")===base)throw Error("drag rejected");
+    sessionStorage.setItem("adaptive-hosted-transform",node.getAttribute("transform"));
+    sessionStorage.setItem("adaptive-hosted-path",path.getAttribute("d"));
+  } else {
+    if(node.getAttribute("transform")!==sessionStorage.getItem("adaptive-hosted-transform"))
+      throw Error("reload lost position");
+    if(path.getAttribute("d")!==sessionStorage.getItem("adaptive-hosted-path"))
+      throw Error("reload lost certified path");
+  }
+  let exportedBlob=null;
+  const createObjectURL=URL.createObjectURL;
+  URL.createObjectURL=function(blob) {
+    exportedBlob=blob;
+    return createObjectURL.call(URL,blob);
+  };
+  document.querySelector('[data-export="svg"]').click();
+  const link=document.querySelector("#downloadLink");
+  await waitFor(()=>!link.hidden&&link.href.startsWith("blob:"),"SVG download unavailable");
+  if(!(exportedBlob instanceof Blob))throw Error("download blob unavailable");
+  const payload=await exportedBlob.text();
+  URL.createObjectURL=createObjectURL;
+  const out=new DOMParser().parseFromString(payload,"image/svg+xml");
+  if(out.querySelector("parsererror") || out.documentElement.dataset.layout!=="adaptive-preview")
+    throw Error("download is not adaptive SVG");
+  if(out.querySelector('[data-source-id="okja"]').getAttribute("transform")!==node.getAttribute("transform"))
+    throw Error("download lost position");
+  if(out.querySelector('[data-source-id="e_okja_jugend"] > path').getAttribute("d")!==path.getAttribute("d"))
+    throw Error("download lost route");
+  if(out.querySelector("path.native-edge-hit"))throw Error("download retains viewer-only hit path");
+  if(phase!=="reload") {
+    sessionStorage.setItem("adaptive-hosted-phase","reload");
+    location.reload();
+  } else {
+    sessionStorage.removeItem("adaptive-hosted-phase");
+    document.documentElement.dataset.adaptiveHosted="pass";
+  }
+} catch(error) {
+  document.documentElement.dataset.adaptiveHostedError=String(error);
+  document.documentElement.dataset.adaptiveHosted="fail";
+}
+""".replace("__SOURCE__",json.dumps(raw,ensure_ascii=False))
+    index_path = output / "index.html"
+    index = index_path.read_text(encoding="utf-8")
+    (output / "adaptive-hosted-probe.js").write_text(probe, encoding="utf-8")
+    index_path.write_text(index.replace("</body>", '<script type="module" src="adaptive-hosted-probe.js"></script></body>'), encoding="utf-8")
+    handler = type("AdaptiveHandler", (_EditorRequestHandler,), {"adaptive_preview": True})
+    _run_workspace_browser_probe(
+        chrome, output, tmp_path, 1024, 768, "adaptiveHosted", "adaptiveHostedError",
+        timeout_seconds=110, handler_class=handler,
     )

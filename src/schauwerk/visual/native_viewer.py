@@ -34,6 +34,7 @@ from .json_fidelity import (
     parse_json_with_unique_object_members,
 )
 from .native_diagram import (
+    AdaptivePreviewUnavailable,
     render_adaptive_knowledge_map,
     render_native_diagram,
     render_native_editing_document,
@@ -346,6 +347,7 @@ def build_native_viewer(
     serve_binding: str = "127.0.0.1-only",
     public_base_path: str = "",
     adaptive_preview: bool = False,
+    adaptive_time_budget_seconds: float | None = None,
 ) -> dict[str, object]:
     """Build one deterministic, fully local interaction bundle.
 
@@ -394,8 +396,19 @@ def build_native_viewer(
         semantic_mode = "editable-document"
     else:
         model = validate_representation_input(source)
-        svg = (render_adaptive_knowledge_map(model) if adaptive_preview
-               else render_native_diagram(model))
+        if adaptive_preview:
+            try:
+                svg = render_adaptive_knowledge_map(
+                    model, time_budget_seconds=adaptive_time_budget_seconds,
+                )
+            except AdaptivePreviewUnavailable as exc:
+                print(
+                    f"adaptive preview unavailable: {exc}; using standard renderer",
+                    file=sys.stderr,
+                )
+                svg = render_native_diagram(model)
+        else:
+            svg = render_native_diagram(model)
         semantic_filename = "representation.json"
         semantic_mode = "read-only"
     svg_payload = svg.encode("utf-8")
@@ -590,6 +603,8 @@ def _parser() -> argparse.ArgumentParser:
     build.add_argument("--output-dir", required=True, type=Path)
     build.add_argument("--serve-binding", default="127.0.0.1-only")
     build.add_argument("--public-base-path", default="")
+    build.add_argument("--adaptive-preview", action="store_true")
+    build.add_argument("--adaptive-time-budget", type=float)
 
     serve = commands.add_parser("serve", help="serve one local native viewer on loopback")
     serve.add_argument("--input", required=True, type=Path)
@@ -607,6 +622,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.output_dir,
                 serve_binding=args.serve_binding,
                 public_base_path=args.public_base_path,
+                adaptive_preview=args.adaptive_preview,
+                adaptive_time_budget_seconds=args.adaptive_time_budget,
             )
             print(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
             return 0

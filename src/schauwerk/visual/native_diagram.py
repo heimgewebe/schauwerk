@@ -7,6 +7,7 @@ import io
 import math
 import re
 import textwrap
+import time
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
@@ -4427,6 +4428,10 @@ def _render_node(
     return lines
 
 
+class AdaptivePreviewUnavailable(RepresentationError):
+    """Valid input has no certified plan within the experimental budget."""
+
+
 @dataclass(frozen=True)
 class _AdaptiveCard:
     width: int
@@ -4457,12 +4462,14 @@ def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
         cost = width * height * (1 + .12 * abs(math.log(width / height / 1.6)))
         candidates.append((cost, width, height, title, summary))
     if not candidates:
-        raise RepresentationError("adaptive preview: text exceeds bounded card plan")
+        raise AdaptivePreviewUnavailable("adaptive preview: text exceeds bounded card plan")
     _, width, height, title, summary = min(candidates)
     return _AdaptiveCard(width, height, title, summary)
 
 
-def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
+def render_adaptive_knowledge_map(
+    value: Mapping[str, Any], *, time_budget_seconds: float | None = None,
+) -> str:
     """Experimental complete SVG preview; not the default production renderer.
 
     Route each relation through its own allocated label rectangle. The two
@@ -4471,11 +4478,18 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
     Failure is explicit: never silently omit a relation or truncate its text.
     The preview budget is intentionally narrower than the production contract.
     """
+    deadline = None if time_budget_seconds is None else time.monotonic() + time_budget_seconds
+
+    def check_budget() -> None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise AdaptivePreviewUnavailable("adaptive preview: planning time budget exhausted")
+
+    check_budget()
     model = _normalized_input(value)
     if model["intent"] != "knowledge_map":
-        raise RepresentationError("adaptive preview requires knowledge_map")
+        raise AdaptivePreviewUnavailable("adaptive preview requires knowledge_map")
     if len(model["nodes"]) > 32 or len(model["edges"]) > 48:
-        raise RepresentationError("adaptive preview exceeds experimental budget")
+        raise AdaptivePreviewUnavailable("adaptive preview exceeds experimental budget")
     plans = {n["id"]: _adaptive_card(n) for n in model["nodes"]}
     by_group = defaultdict(list)
     for node in model["nodes"]:
@@ -4540,6 +4554,7 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
         return siblings.index(edge_id) * 12.0 - maximum, maximum
 
     for edge in ordered:
+        check_budget()
         sid, tid, eid = edge["from"], edge["to"], edge["id"]
         source, target = lookup[sid], lookup[tid]
         sc, tc = center(source), center(target)
@@ -4551,7 +4566,7 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
             str(edge["label"]), size=15, max_width=label_width-20,
         ))
         if label_width > 440 or len(label_lines) > 8:
-            raise RepresentationError("adaptive preview: label exceeds text budget")
+            raise AdaptivePreviewUnavailable("adaptive preview: label exceeds text budget")
         label_height = 26 + 17 * (len(label_lines)-1)
         mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
         xs = {mid[0], sc[0], tc[0]}
@@ -4562,6 +4577,7 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
             ys.update((by-label_height/2-26, by+bh+label_height/2+26))
         candidates = []
         for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
+            check_budget()
             for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
                 rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
                 if (rect[0] < 16 or rect[1] < 112 or rect[0]+label_width > width-16
@@ -4586,6 +4602,7 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
                 )),
             )
             for entry, exit_side in sides:
+                check_budget()
                 first = _canvas_smart_route_edge(
                     source, label, obstacles+[label], to_side=entry,
                     lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
@@ -4612,8 +4629,11 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
             if eid in routes:
                 break
         if eid not in routes:
-            raise RepresentationError(f"adaptive preview: no certified relation plan for {eid}")
+            raise AdaptivePreviewUnavailable(
+                f"adaptive preview: no certified relation plan for {eid}"
+            )
 
+    check_budget()
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '

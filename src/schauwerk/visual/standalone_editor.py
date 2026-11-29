@@ -748,13 +748,17 @@ def _native_product_input(value: Any) -> dict[str, Any]:
     return normalized
 
 
-def _native_render_cache_digest(normalized: dict[str, Any]) -> str:
+def _native_render_cache_digest(
+    normalized: dict[str, Any], *, adaptive_preview: bool = False,
+) -> str:
     semantic_digest = str(
         normalized.get("input_digest") or normalized.get("source_digest") or ""
     )
     if re.fullmatch(r"[0-9a-f]{64}", semantic_digest) is None:
         raise StandaloneEditorError("native input digest is missing or invalid")
     if normalized.get("schema_version") != NATIVE_DOCUMENT_SCHEMA:
+        if adaptive_preview:
+            return _sha256(("adaptive-preview-v1:" + semantic_digest).encode("ascii"))
         return semantic_digest
     canonical = json.dumps(
         normalized,
@@ -1384,6 +1388,7 @@ def _run_native_viewer_build(
     serve_binding: str,
     public_base_path: str,
     timeout_seconds: float,
+    adaptive_preview: bool = False,
 ) -> None:
     """Build in a killable child so the absolute request deadline bounds render CPU."""
 
@@ -1417,6 +1422,11 @@ def _run_native_viewer_build(
                 serve_binding,
                 "--public-base-path",
                 public_base_path,
+                *(
+                    ["--adaptive-preview", "--adaptive-time-budget",
+                     str(max(0.0, min(18.0, timeout_seconds - 10.0)))]
+                    if adaptive_preview else []
+                ),
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -1594,6 +1604,7 @@ def _build_native_cache_record(
     admission_key: str = "local",
     deadline_monotonic: float | None = None,
     superseded_record: _NativeCacheRecord | None = None,
+    adaptive_preview: bool = False,
 ) -> tuple[_NativeCacheRecord, bool]:
     if _native_viewer_input_size(value) > MAX_NATIVE_VIEWER_INPUT_BYTES:
         raise StandaloneEditorError(
@@ -1693,12 +1704,16 @@ def _build_native_cache_record(
 
         try:
             if deadline_monotonic is None:
-                build_native_viewer(
-                    value,
-                    target,
-                    serve_binding=serve_binding,
-                    public_base_path=public_base_path,
-                )
+                if adaptive_preview:
+                    build_native_viewer(
+                        value, target, serve_binding=serve_binding,
+                        public_base_path=public_base_path, adaptive_preview=True,
+                    )
+                else:
+                    build_native_viewer(
+                        value, target, serve_binding=serve_binding,
+                        public_base_path=public_base_path,
+                    )
             else:
                 remaining = deadline_monotonic - time.monotonic()
                 _run_native_viewer_build(
@@ -1707,6 +1722,7 @@ def _build_native_cache_record(
                     serve_binding=serve_binding,
                     public_base_path=public_base_path,
                     timeout_seconds=remaining,
+                    **({"adaptive_preview": True} if adaptive_preview else {}),
                 )
                 if time.monotonic() >= deadline_monotonic:
                     raise NativeRequestDeadlineError(
@@ -1834,6 +1850,7 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
     native_serve_binding: str = "127.0.0.1-only"
     trusted_proxy_networks: tuple[ipaddress.IPv4Network, ...] = ()
     request_timeout_seconds: float = NATIVE_REQUEST_TIMEOUT_SECONDS
+    adaptive_preview: bool = False
 
     def setup(self) -> None:
         super().setup()
@@ -2416,7 +2433,13 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
             digest = str(
                 normalized.get("input_digest") or normalized.get("source_digest") or ""
             )
-            cache_digest = _native_render_cache_digest(normalized)
+            adaptive_preview = (
+                self.adaptive_preview and normalized.get("intent") == "knowledge_map"
+                and normalized.get("schema_version") != NATIVE_DOCUMENT_SCHEMA
+            )
+            cache_digest = _native_render_cache_digest(
+                normalized, adaptive_preview=adaptive_preview,
+            )
             canonical_input = (
                 normalized
                 if normalized.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
@@ -2442,6 +2465,7 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
                 admission_key=admission_key,
                 deadline_monotonic=self._request_deadline_at,
                 superseded_record=superseded_record,
+                **({"adaptive_preview": True} if adaptive_preview else {}),
             )
             token = record.token
         except NativeRequestDeadlineError:
@@ -2556,6 +2580,7 @@ def serve_standalone_editor(
     public_base_path: str = "",
     trusted_reverse_proxy: bool = False,
     trusted_proxy_source_cidrs: tuple[str, ...] = (),
+    adaptive_preview: bool = False,
 ) -> None:
     """Serve the product shell.
 
@@ -2618,6 +2643,7 @@ def serve_standalone_editor(
                     else "127.0.0.1-only"
                 ),
                 "trusted_proxy_networks": trusted_proxy_networks,
+                "adaptive_preview": adaptive_preview,
             },
         )
         handler = partial(handler_class, directory=str(root))
@@ -2651,6 +2677,7 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--bind-host", default="127.0.0.1")
     serve.add_argument("--public-base-path", default="")
     serve.add_argument("--trusted-reverse-proxy", action="store_true")
+    serve.add_argument("--adaptive-preview", action="store_true")
     serve.add_argument(
         "--trusted-proxy-source-cidr",
         action="append",
@@ -2679,6 +2706,7 @@ def main(argv: list[str] | None = None) -> int:
             public_base_path=args.public_base_path,
             trusted_reverse_proxy=args.trusted_reverse_proxy,
             trusted_proxy_source_cidrs=tuple(args.trusted_proxy_source_cidr),
+            adaptive_preview=args.adaptive_preview,
         )
         return 0
     raise AssertionError(f"unhandled command: {args.command}")

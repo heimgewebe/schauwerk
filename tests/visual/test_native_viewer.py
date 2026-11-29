@@ -751,3 +751,20 @@ def test_native_viewer_rejects_nonempty_or_symlinked_output(tmp_path: Path) -> N
     link.symlink_to(real, target_is_directory=True)
     with pytest.raises(NativeViewerError, match="must not contain symlinks"):
         build_native_viewer(_load(), link / "viewer")
+
+
+def test_adaptive_preview_budget_falls_back_to_standard_renderer(tmp_path: Path) -> None:
+    from schauwerk.visual.native_diagram import render_native_diagram
+
+    source = json.loads(
+        (Path(__file__).resolve().parents[2] / "tests/fixtures/okja-knowledge-map-v1.json")
+        .read_text(encoding="utf-8")
+    )
+    from schauwerk.visual.native_viewer import build_native_viewer
+
+    build_native_viewer(
+        source, tmp_path / "fallback", adaptive_preview=True,
+        adaptive_time_budget_seconds=0.0,
+    )
+    svg = (tmp_path / "fallback" / "diagram.svg").read_text(encoding="utf-8")
+    assert svg == render_native_diagram(source)
