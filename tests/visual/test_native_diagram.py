@@ -10564,7 +10564,10 @@ def test_knowledge_map_expands_narrow_corridor_for_complete_words() -> None:
 def test_adaptive_okja_preview_preserves_content_and_geometry() -> None:
     from itertools import combinations
 
-    from schauwerk.visual.native_diagram import render_adaptive_knowledge_map
+    from schauwerk.visual.native_diagram import (
+        _process_paths_share_physical_stroke,
+        render_adaptive_knowledge_map,
+    )
 
     raw = json.loads((ROOT / "tests/fixtures/okja-knowledge-map-v1.json").read_text())
     svg = render_adaptive_knowledge_map(raw)
@@ -10575,6 +10578,10 @@ def test_adaptive_okja_preview_preserves_content_and_geometry() -> None:
     assert set(nodes) == {n["id"] for n in raw["nodes"]}
     assert set(labels) == {e["id"] for e in raw["edges"]}
     assert set(paths) == set(labels)
+    assert sum(
+        _process_paths_share_physical_stroke(first, second)
+        for first, second in combinations(paths.values(), 2)
+    ) <= 2
     assert len(set(b[2:] for b in nodes.values())) > 1
     assert set(_source_ids(root, "group")) == {g["id"] for g in raw["groups"]}
     assert all(not _boxes_overlap(a, b) for a, b in combinations(nodes.values(), 2))

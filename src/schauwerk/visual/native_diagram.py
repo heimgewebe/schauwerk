@@ -4529,6 +4529,16 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
     ordered = sorted(model["edges"], key=lambda e: (
         -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
     ))
+    incident: dict[str, list[str]] = defaultdict(list)
+    for edge in ordered:
+        for node_id in {edge["from"], edge["to"]}:
+            incident[node_id].append(edge["id"])
+
+    def port_lane(node_id: str, edge_id: str) -> tuple[float, float]:
+        siblings = incident[node_id]
+        maximum = (len(siblings) - 1) * 6.0
+        return siblings.index(edge_id) * 12.0 - maximum, maximum
+
     for edge in ordered:
         sid, tid, eid = edge["from"], edge["to"], edge["id"]
         source, target = lookup[sid], lookup[tid]
@@ -4578,6 +4588,8 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
             for entry, exit_side in sides:
                 first = _canvas_smart_route_edge(
                     source, label, obstacles+[label], to_side=entry,
+                    lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
+                    _reserve_visual_rails=False,
                     prior_routes=prior[-12:], max_blockers=96,
                 )
                 if first is None:
@@ -4585,6 +4597,8 @@ def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
                 first_trace = {"from": sid, "to": label["id"], "points": first.points}
                 second = _canvas_smart_route_edge(
                     label, target, obstacles+[label], from_side=exit_side,
+                    lane=port_lane(tid, eid)[0], max_lane=port_lane(tid, eid)[1],
+                    _reserve_visual_rails=False,
                     prior_routes=prior[-12:]+[first_trace], max_blockers=96,
                 )
                 if second is None:
