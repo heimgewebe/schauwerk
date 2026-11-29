@@ -39,6 +39,12 @@ _CURRENT_AI_HANDOFF_SOURCES = {
 # Only the explicitly listed historical source paths are resolved to old bytes.
 # Receipt hashes and all other file checks continue to read the actual files.
 _HISTORICAL_SOURCE_SHA256 = {
+    # Historical hybrid viewer: exact pre-adaptive Main Git blob at
+    # e59c7a1e4691de25cf42c5536ec4c2b0c9ce254f.
+    # Adaptive source has its own regressions; no prior acceptance is inherited.
+    "src/schauwerk/visual/native_viewer.py": (
+        "1c64a8bd465aa295791e7e84e4cb259a6bc4b41a1ce4402fed7d7b285a0301f8"
+    ),
     "src/schauwerk/resources/standalone_editor/assets.py": (
         "eab1f43064366364e5c2d01f5d1de02f27aeb8ce53a2cfbb572a764d4f7435a8"
     ),

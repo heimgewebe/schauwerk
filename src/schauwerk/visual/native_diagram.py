@@ -7,6 +7,7 @@ import io
 import math
 import re
 import textwrap
+import time
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
@@ -909,6 +910,72 @@ def _knowledge_map_centered_columns(
     return [column for column in result if column is not None]
 
 
+def _knowledge_map_expand_label_corridors(
+    model: Mapping[str, Any],
+    positions: dict[str, tuple[int, int]],
+    regions: list[tuple[str | None, str, int, int, int, int]],
+    width: int,
+) -> tuple[dict[str, tuple[int, int]], list[tuple[str | None, str, int, int, int, int]], int]:
+    """Reserve actual space for a bounded full-word label before routing.
+
+    Only narrow cross-column relations with otherwise lost text can widen a
+    column boundary. Existing readable plans keep their established geometry.
+    The router sees the shifted positions and regions, not a cosmetic overlay.
+    """
+    if model["intent"] != "knowledge_map" or not positions:
+        return positions, regions, width
+    # Group regions may be empty; retain their slots and relative order.
+    starts = sorted(
+        {region[2] + (_GROUP_WIDTH - _NODE_WIDTH) // 2 for region in regions}
+        if regions else {x for x, _ in positions.values()}
+    )
+    ranks = {x: i for i, x in enumerate(starts)}
+    extra = [0] * max(0, len(starts) - 1)
+    for edge in model["edges"]:
+        sx, _ = positions[str(edge["from"])]
+        tx, _ = positions[str(edge["to"])]
+        if sx == tx or edge["kind"] == "feedback":
+            continue
+        left, right = sorted((ranks[sx], ranks[tx]))
+        if right != left + 1:
+            continue
+        label = " ".join(str(edge["label"]).split())
+        metrics = _edge_label_metrics(edge, positions, "knowledge_map")
+        if " ".join(metrics.lines) == label:
+            continue
+        # The same bounded word planner used for rendering must fit the
+        # proposed rectangle. Do not expand for pathological labels.
+        for size in (15, 14, 13, 12):
+            needed = math.ceil(max(
+                (_estimated_wrap_width(word, size=size) for word in label.split()),
+                default=0,
+            )) + 20
+            needed = max(needed, _DIAGONAL_LABEL_MIN_WIDTH)
+            if needed > _DIAGONAL_LABEL_MAX_WIDTH:
+                continue
+            lines = _whole_word_lines(label, size=size, max_width=needed - 16)
+            if not _word_lines_fit(lines, size=size, max_width=needed - 16, limit=3):
+                continue
+            actual_gap = abs(tx - sx) - _NODE_WIDTH
+            extra[left] = max(extra[left], needed + 8 - actual_gap)
+            break
+    if not any(extra):
+        return positions, regions, width
+    shifts = [0]
+    for amount in extra:
+        shifts.append(shifts[-1] + amount)
+    moved = {
+        node_id: (x + shifts[ranks[x]], y)
+        for node_id, (x, y) in positions.items()
+    }
+    moved_regions = [
+        (group_id, label, x + shifts[ranks[x + (_GROUP_WIDTH - _NODE_WIDTH) // 2]],
+         y, region_width, region_height)
+        for group_id, label, x, y, region_width, region_height in regions
+    ]
+    return moved, moved_regions, width + shifts[-1]
+
+
 def _layout(
     model: Mapping[str, Any],
 ) -> tuple[dict[str, tuple[int, int]], list[tuple[str | None, str, int, int, int, int]], int, int]:
@@ -1213,6 +1280,13 @@ def _edge_label_metrics(
         # Preserve short words on narrow relation corridors.
         words = str(edge["label"]).split()
         if words:
+            # When the real corridor can hold a full-size word, prefer its
+            # measured box to the legacy character-count width estimate.
+            measured = math.ceil(max(
+                _estimated_wrap_width(word, size=size) for word in words
+            )) + 2 * clip_padding + 4
+            if width_cap > 118 and measured <= width_cap:
+                width = max(width, measured)
             while (
                 size > 12
                 and max(_estimated_wrap_width(word, size=size) for word in words)
@@ -1251,10 +1325,39 @@ def _edge_label_metrics(
             size, lines = fitted
             line_height = max(14, size + 2)
         else:
-            lines = tuple(_word_safe_fallback(
-                _whole_word_lines(label_value, size=size, max_width=inner_width),
-                size=size, max_width=inner_width, limit=2,
-            ))
+            # A narrow direct corridor is not a text budget. If no complete
+            # plan fits, offer the collision/placement machinery a wider
+            # canonical rectangle before falling back to explicit overflow.
+            # Keep the existing absolute label cap and bounded search.
+            for font_size in (15, 14, 13, 12):
+                words = label_value.split()
+                minimum = max(
+                    (_estimated_wrap_width(word, size=font_size) for word in words),
+                    default=0,
+                )
+                expanded = max(width, math.ceil(minimum) + 2 * clip_padding + 4)
+                absolute_cap = (
+                    _FEEDBACK_LABEL_WIDTH if feedback_label
+                    else _VERTICAL_LABEL_MAX_WIDTH if vertical
+                    else _DIAGONAL_LABEL_MAX_WIDTH
+                )
+                if expanded > min(absolute_cap, width_cap):
+                    continue
+                candidate = _whole_word_lines(
+                    label_value, size=font_size, max_width=expanded - 2 * clip_padding,
+                )
+                if _word_lines_fit(
+                    candidate, size=font_size,
+                    max_width=expanded - 2 * clip_padding, limit=3,
+                ):
+                    width, size, lines = expanded, font_size, tuple(candidate)
+                    line_height = max(14, size + 2)
+                    break
+            else:
+                lines = tuple(_word_safe_fallback(
+                    _whole_word_lines(label_value, size=size, max_width=inner_width),
+                    size=size, max_width=inner_width, limit=2,
+                ))
     base_height = (
         _NARRATIVE_LABEL_BASE_HEIGHT
         if intent == "narrative"
@@ -4323,6 +4426,390 @@ def _render_node(
     return lines
 
 
+class AdaptivePreviewUnavailable(RepresentationError):
+    """Valid input has no certified plan within the experimental budget."""
+
+
+@dataclass(frozen=True)
+class _AdaptiveCard:
+    width: int
+    height: int
+    title: tuple[str, ...]
+    summary: tuple[str, ...]
+
+
+def _adaptive_text_width(value: str, *, size: int) -> float:
+    # Browser fallback fonts can render pictographs considerably wider than
+    # one em (for example U+26A1). Reserve extra space in the experimental
+    # layout only; the fixed renderer retains its existing measurements.
+    symbol_allowance = 0.5 * size * sum(
+        unicodedata.category(character) == "So" for character in value
+    )
+    return max(
+        _estimated_wrap_width(value, size=size),
+        _estimated_text_width(value, size=size),
+    ) + symbol_allowance
+
+
+def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
+    """Plan a complete card at stable type sizes, before allocating space."""
+    candidates = []
+    for width in (160, 200, 240, 280, 320, 360, 400, 440):
+        title = tuple(_whole_word_lines(
+            str(node["label"]), size=20, max_width=width - 32,
+        ))
+        summary = tuple(_whole_word_lines(
+            str(node["summary"]), size=16, max_width=width - 32,
+        ))
+        if any(
+            _adaptive_text_width(line, size=size) > width - 32
+            for lines, size in ((title, 20), (summary, 16)) for line in lines
+        ):
+            continue
+        height = max(78, math.ceil((
+            44 + 23 * len(title) + (8 + 19 * len(summary) if summary else 0) + 12
+        ) / 4) * 4)
+        cost = width * height * (1 + .12 * abs(math.log(width / height / 1.6)))
+        candidates.append((cost, width, height, title, summary))
+    if not candidates:
+        raise AdaptivePreviewUnavailable("adaptive preview: text exceeds bounded card plan")
+    _, width, height, title, summary = min(candidates)
+    return _AdaptiveCard(width, height, title, summary)
+
+
+def render_adaptive_knowledge_map(
+    value: Mapping[str, Any], *, time_budget_seconds: float | None = None,
+) -> str:
+    """Experimental complete SVG preview; not the default production renderer.
+
+    Route each relation through its own allocated label rectangle. The two
+    certified legs terminate at opposite label sides; the hidden connector
+    within the rectangle preserves a single continuous semantic SVG path.
+    Failure is explicit: never silently omit a relation or truncate its text.
+    The preview budget is intentionally narrower than the production contract.
+    """
+    deadline = None if time_budget_seconds is None else time.monotonic() + time_budget_seconds
+
+    def check_budget() -> None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise AdaptivePreviewUnavailable("adaptive preview: planning time budget exhausted")
+
+    check_budget()
+    model = _normalized_input(value)
+    if model["intent"] != "knowledge_map":
+        raise AdaptivePreviewUnavailable("adaptive preview requires knowledge_map")
+    if len(model["nodes"]) > 32 or len(model["edges"]) > 48:
+        raise AdaptivePreviewUnavailable("adaptive preview exceeds experimental budget")
+    plans = {n["id"]: _adaptive_card(n) for n in model["nodes"]}
+    by_group = defaultdict(list)
+    for node in model["nodes"]:
+        by_group[node["group"]].append(node)
+    columns = [
+        (g["id"], g["label"], by_group[g["id"]]) for g in model["groups"]
+    ]
+    if not columns and len(by_group[None]) >= 4:
+        # Internal balanced columns are geometry, not semantic groups.
+        members = list(by_group[None])
+        count = min(5, math.ceil(math.sqrt(len(members))))
+        neighbors: dict[str, set[str]] = defaultdict(set)
+        for edge in model["edges"]:
+            if edge["from"] != edge["to"]:
+                neighbors[edge["from"]].add(edge["to"])
+                neighbors[edge["to"]].add(edge["from"])
+        ranked = sorted(members, key=lambda n: (-len(neighbors[n["id"]]), n["id"]))
+        hub = ranked[0]
+        if len(neighbors[hub["id"]]) >= max(3, len(neighbors[ranked[1]["id"]])+2):
+            members.remove(hub)
+            members.insert(len(members)//2, hub)
+        columns = [
+            (None, "", members[i*len(members)//count:(i+1)*len(members)//count])
+            for i in range(count)
+        ]
+    elif by_group[None]:
+        columns.insert(len(columns) // 2, (None, "", by_group[None]))
+    columns = _knowledge_map_ordered_columns(columns, model["edges"])
+    nodes: list[dict[str, Any]] = []
+    groups = []
+    x = 48
+    gap, row_gap = 280, 144
+    def adaptive_lines(value: str, *, size: int, available: float) -> list[str]:
+        # Use the same conservative word measurement as card planning.
+        result = _whole_word_lines(value, size=size, max_width=available)
+        if any(_adaptive_text_width(line, size=size) > available for line in result):
+            # A second pass accounts for conservative font metrics without
+            # breaking tokens or silently ellipsizing the heading.
+            result = []
+            current = ""
+            for word in value.split():
+                candidate = f"{current} {word}" if current else word
+                if current and _adaptive_text_width(candidate, size=size) > available:
+                    result.append(current)
+                    current = word
+                else:
+                    current = candidate
+            if current:
+                result.append(current)
+        if any(_adaptive_text_width(line, size=size) > available for line in result):
+            raise AdaptivePreviewUnavailable("adaptive preview: text exceeds width budget")
+        return result
+
+    column_widths = [
+        max([plans[n["id"]].width for n in members] + [160]) + 36
+        for _, _, members in columns
+    ]
+    width = max(600, 96 + sum(column_widths) + gap * (len(columns) - 1))
+    title_lines = adaptive_lines(model["title"], size=28, available=width-96)
+    purpose_lines = adaptive_lines(model["purpose"], size=15, available=width-96)
+    purpose_y = 82 + 32 * (len(title_lines)-1)
+    header_bottom = max(112, purpose_y + 19 * (len(purpose_lines)-1) + 30)
+    group_top = header_bottom + 28
+    group_headers = {}
+    for (group_id, label, members), col_width in zip(columns, column_widths):
+        caption_lines = adaptive_lines(label, size=16, available=col_width-36)
+        header_height = 44 + 19 * max(0, len(caption_lines)-1)
+        if group_id is not None:
+            group_headers[group_id] = (caption_lines, header_height)
+        y = group_top + header_height + 12
+        for n in members:
+            card = plans[n["id"]]
+            nodes.append({
+                "id": n["id"], "type": "text",
+                "x": x + (col_width - card.width) // 2, "y": y,
+                "width": card.width, "height": card.height,
+            })
+            y += card.height + row_gap
+        if group_id is not None:
+            groups.append((
+                group_id, label, x, group_top, col_width,
+                max(header_height+28, y-row_gap-group_top+28),
+            ))
+        x += col_width + gap
+    height = max(
+        [n["y"] + n["height"] for n in nodes]
+        + [gy + gh - 28 for _, _, _, gy, _, gh in groups]
+    ) + 48
+    lookup = {n["id"]: n for n in nodes}
+    obstacles = nodes + [
+        {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
+         "width": gw, "height": group_headers[gid][1]}
+        for i, (gid, _, gx, gy, gw, _) in enumerate(groups)
+    ]
+    if header_bottom > 112:
+        obstacles.append({
+            "id": "header:root", "type": "text", "x": 0, "y": 0,
+            "width": width, "height": header_bottom,
+        })
+
+    def box(node):
+        return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
+
+    def center(node):
+        bx, by, bw, bh = box(node)
+        return bx + bw / 2, by + bh / 2
+
+    def overlaps(a, b, margin=26):
+        return (a[0] < b[0]+b[2]+margin and b[0] < a[0]+a[2]+margin
+                and a[1] < b[1]+b[3]+margin and b[1] < a[1]+a[3]+margin)
+
+    routes: dict[str, tuple[Any, Any, tuple[float, ...], tuple[str, ...]]] = {}
+    prior: list[dict[str, Any]] = []
+    ordered = sorted(model["edges"], key=lambda e: (
+        -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
+    ))
+    incident: dict[str, list[str]] = defaultdict(list)
+    for edge in ordered:
+        for node_id in {edge["from"], edge["to"]}:
+            incident[node_id].append(edge["id"])
+
+    def port_lane(node_id: str, edge_id: str) -> tuple[float, float]:
+        siblings = incident[node_id]
+        maximum = (len(siblings) - 1) * 6.0
+        return siblings.index(edge_id) * 12.0 - maximum, maximum
+
+    for edge in ordered:
+        check_budget()
+        sid, tid, eid = edge["from"], edge["to"], edge["id"]
+        source, target = lookup[sid], lookup[tid]
+        sc, tc = center(source), center(target)
+        label_width = max(100, math.ceil(max(
+            _adaptive_text_width(word, size=15)
+            for word in str(edge["label"]).split()
+        )) + 20)
+        label_lines = tuple(adaptive_lines(
+            str(edge["label"]), size=15, available=label_width-20,
+        ))
+        if label_width > 440 or len(label_lines) > 8:
+            raise AdaptivePreviewUnavailable("adaptive preview: label exceeds text budget")
+        label_height = 26 + 17 * (len(label_lines)-1)
+        mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
+        xs = {mid[0], sc[0], tc[0]}
+        ys = {mid[1], sc[1], tc[1]}
+        for obstacle in obstacles:
+            bx, by, bw, bh = box(obstacle)
+            xs.update((bx-label_width/2-26, bx+bw+label_width/2+26))
+            ys.update((by-label_height/2-26, by+bh+label_height/2+26))
+        candidates = []
+        for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
+            check_budget()
+            for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
+                rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
+                if (rect[0] < 16 or rect[1] < header_bottom or rect[0]+label_width > width-16
+                        or rect[1]+label_height > height-16):
+                    continue
+                cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
+                cost += .4 * math.dist((cx,cy), mid)
+                candidates.append((cost, cx, cy, rect))
+        # Sort cheap geometric candidates first. Only certify the prefix
+        # actually considered for routing; the ordering and 32-valid-candidate
+        # limit are unchanged from the exhaustive collision-first search.
+        obstacle_boxes = tuple(box(n) for n in obstacles)
+        prior_paths = tuple(r.path for r1, r2, _, _ in routes.values() for r in (r1, r2))
+        valid_candidates = 0
+        for _, cx, cy, rect in sorted(candidates):
+            check_budget()
+            if any(overlaps(rect, b) for b in obstacle_boxes):
+                continue
+            if any(_process_svg_path_hits_box(path, rect, padding=8) for path in prior_paths):
+                continue
+            valid_candidates += 1
+            if valid_candidates > 32:
+                break
+            label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
+                     "width": label_width, "height": label_height}
+            sides = sorted(
+                (("left","right"), ("right","left"), ("top","bottom"), ("bottom","top")),
+                key=lambda pair: math.dist(sc, (
+                    cx + {"left":-label_width/2,"right":label_width/2}.get(pair[0],0),
+                    cy + {"top":-label_height/2,"bottom":label_height/2}.get(pair[0],0),
+                )),
+            )
+            for entry, exit_side in sides:
+                check_budget()
+                first = _canvas_smart_route_edge(
+                    source, label, obstacles+[label], to_side=entry,
+                    lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
+                    _reserve_visual_rails=False,
+                    prior_routes=prior[-12:], max_blockers=96,
+                )
+                if first is None:
+                    continue
+                first_trace = {"from": sid, "to": label["id"], "points": first.points}
+                second = _canvas_smart_route_edge(
+                    label, target, obstacles+[label], from_side=exit_side,
+                    lane=port_lane(tid, eid)[0], max_lane=port_lane(tid, eid)[1],
+                    _reserve_visual_rails=False,
+                    prior_routes=prior[-12:]+[first_trace], max_blockers=96,
+                )
+                if second is None:
+                    continue
+                if any(px < 0 or py < header_bottom or px > width or py > height
+                       for px, py in (*first.points, *second.points)):
+                    continue
+                routes[eid] = (first, second, rect, label_lines)
+                obstacles.append(label)
+                prior.extend((first_trace, {
+                    "from": label["id"], "to": tid, "points": second.points,
+                }))
+                break
+            if eid in routes:
+                break
+        if eid not in routes:
+            raise AdaptivePreviewUnavailable(
+                f"adaptive preview: no certified relation plan for {eid}"
+            )
+
+    check_budget()
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img" aria-labelledby="native-diagram-title" '
+        f'data-renderer="schauwerk-native-diagram-v1" data-layout="adaptive-preview" '
+        f'data-visual-grammar="{_xml_escape(GRAMMAR_SCHEMA_VERSION)}" data-intent="knowledge_map" '
+        f'data-adaptive-header-bottom="{header_bottom}" '
+        f'data-input-digest="{_xml_escape(str(model["input_digest"]))}">',
+        f'<title id="native-diagram-title">{_xml_escape(model["title"])}</title>',
+        f'<desc>{_xml_escape(model["purpose"])}</desc>',
+        f'<rect width="{width}" height="{height}" fill="#f8fafc"/>',
+    ]
+    lines.extend(_marker_definitions())
+    lines.extend(_svg_text_lines(title_lines, x=48, y=52, line_height=32,
+                                 size=28, weight=750, color="#172033"))
+    lines.extend(_svg_text_lines(purpose_lines, x=48, y=purpose_y, line_height=19,
+                                 size=15, weight=400, color="#52606d"))
+    for gid, caption, gx, gy, gw, gh in groups:
+        lines.extend((
+            f'<g id="native-group-{_xml_escape(gid)}" data-source-kind="group" '
+            f'data-source-id="{_xml_escape(gid)}" '
+            f'data-adaptive-header-height="{group_headers[gid][1]}">',
+            f'<title>{_xml_escape(caption)}</title>',
+            f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" rx="14" '
+            'fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>',
+        ))
+        lines.extend(_svg_text_lines(group_headers[gid][0], x=gx+18, y=gy+28, size=16,
+                                     line_height=19, weight=600, color="#52606d"))
+        lines.append("</g>")
+    # Use the same shared cutout contract as the interactive knowledge map.
+    protection_id = "native-clip-edge-label-protection"
+    holes = " ".join(
+        f"M {bx-2:.1f} {by-2:.1f} H {bx+bw+2:.1f} V {by+bh+2:.1f} H {bx-2:.1f} Z"
+        for _, _, (bx, by, bw, bh), _ in routes.values()
+    )
+    lines.append(
+        f'<clipPath id="{protection_id}" clipPathUnits="userSpaceOnUse">'
+        f'<path clip-rule="evenodd" d="M 0 0 H {width} V {height} H 0 Z {holes}"/>'
+        '</clipPath>'
+    )
+    for edge in model["edges"]:
+        eid, kind = edge["id"], edge["kind"]
+        first, second, rect, label_lines = routes[eid]
+        bx, by, bw, bh = rect
+        ex, ey = second.points[0]
+        path = first.path + f" L {ex:.1f} {ey:.1f} " + second.path.split(" ", 3)[3]
+        color, dash, stroke = _EDGE_STYLE[kind]
+        arrow = "" if kind == "association" else f' marker-end="url(#native-arrow-{kind})"'
+        dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
+        source_lane, source_max = port_lane(edge["from"], eid)
+        target_lane, target_max = port_lane(edge["to"], eid)
+        points = ";".join(f"{px:.1f},{py:.1f}" for px, py in (*first.points, *second.points))
+        lines.extend((
+            f'<g id="native-edge-{_xml_escape(eid)}" data-source-kind="edge" '
+            f'data-source-id="{_xml_escape(eid)}" data-kind="{kind}" '
+            'data-route="adaptive-label-waypoint" '
+            f'data-adaptive-entry="{first.to_side}" data-adaptive-exit="{second.from_side}" '
+            f'data-adaptive-source-lane="{source_lane}" data-adaptive-source-max="{source_max}" '
+            f'data-adaptive-target-lane="{target_lane}" data-adaptive-target-max="{target_max}" '
+            f'data-route-points="{points}">',
+            f'<title>{_xml_escape(edge["label"])}</title>',
+            f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke}" '
+            f'stroke-linejoin="round" stroke-linecap="round" '
+            f'clip-path="url(#{protection_id})"{dash_attr}{arrow}/>',
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="9" fill="#f8fafc"/>',
+        ))
+        lines.extend(_svg_text_lines(label_lines, x=bx+bw/2, y=by+18,
+                                     size=15, line_height=17, weight=600,
+                                     color=color, anchor="middle"))
+        lines.append("</g>")
+    for node in model["nodes"]:
+        nid, kind = node["id"], node["kind"]
+        bx, by, bw, bh = box(lookup[nid])
+        card = plans[nid]
+        fill, stroke, radius = _NODE_STYLE[kind]
+        lines.extend((
+            f'<g id="native-node-{_xml_escape(nid)}" data-source-kind="node" '
+            f'data-source-id="{_xml_escape(nid)}" data-kind="{kind}">',
+            f'<title>{_xml_escape(node["label"])}</title>',
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" '
+            f'rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
+        ))
+        lines.extend(_svg_text_lines(card.title, x=bx+16, y=by+34, size=20,
+                                     line_height=23, weight=700, color="#172033"))
+        lines.extend(_svg_text_lines(card.summary, x=bx+16,
+                                     y=by+44+23*len(card.title), size=16,
+                                     line_height=19, weight=400, color="#52606d"))
+        lines.append("</g>")
+    return "\n".join(lines + ["</svg>"]) + "\n"
+
+
 def render_native_diagram(
     value: Mapping[str, Any],
     *,
@@ -4335,6 +4822,9 @@ def render_native_diagram(
 
     model = _normalized_input(value)
     positions, regions, width, height = _layout(model)
+    positions, regions, width = _knowledge_map_expand_label_corridors(
+        model, positions, regions, width,
+    )
     intent = str(model["intent"])
     if _process_group_gap_extra:
         # Only a failed grouped side-port plan invokes this internal retry.

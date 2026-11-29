@@ -419,6 +419,7 @@ def test_dense_drag_preview_has_bounded_work_and_lossless_cancel(tmp_path: Path)
 const MAX_SYNC_SMART_DRAG_NODES=32;
 const MAX_SYNC_SMART_DRAG_EDGES=24;
 const MAX_SYNC_SMART_DRAG_INCIDENT=8;
+const adaptivePreview=false;
 const documentMode=true;
 let bulkEdgeUpdate=false, certifiedRoutes=0, previewRoutes=0;
 const liveNodes=Array.from({length:128},(_,i)=>({
@@ -533,6 +534,7 @@ def test_standalone_smart_deferred_routes_finish_after_drag(tmp_path: Path) -> N
     begin = app.index("function finishPendingStandaloneSmartRoutes(")
     completion = app[begin:app.index("function rollbackSmartDragPreview(", begin)]
     harness = r"""
+const adaptivePreview=false;
 const documentMode=true, overrides={};
 const documentOffsetBudget=20000000;
 let bulkEdgeUpdate=false, pendingSmartRouteGeneration=0, gesture=null;
@@ -709,6 +711,7 @@ const viewport = {
   classList:{remove(){}}
 };
 const nodes = new Map([["loop", {classList:{remove(){}}}]]);
+const adaptivePreview=false;
 const documentEditorHosted = true, documentMode = true;
 let gesture = {
   kind:"drag",sourceId:"loop",pointerId:7,moved:true,

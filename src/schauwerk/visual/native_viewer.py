@@ -33,7 +33,12 @@ from .json_fidelity import (
     assert_javascript_roundtrip_json_numbers,
     parse_json_with_unique_object_members,
 )
-from .native_diagram import render_native_diagram, render_native_editing_document
+from .native_diagram import (
+    AdaptivePreviewUnavailable,
+    render_adaptive_knowledge_map,
+    render_native_diagram,
+    render_native_editing_document,
+)
 from .native_document import (
     MAX_NATIVE_ABS_COORDINATE,
     MAX_NATIVE_EDGES,
@@ -341,6 +346,8 @@ def build_native_viewer(
     *,
     serve_binding: str = "127.0.0.1-only",
     public_base_path: str = "",
+    adaptive_preview: bool = False,
+    adaptive_time_budget_seconds: float | None = None,
 ) -> dict[str, object]:
     """Build one deterministic, fully local interaction bundle.
 
@@ -374,7 +381,10 @@ def build_native_viewer(
         raise NativeViewerError("loopback native viewer must not declare a public base path")
 
     document_mode = source.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
+    adaptive_fallback = False
     if document_mode:
+        if adaptive_preview:
+            raise NativeViewerError("adaptive preview requires a knowledge-map representation")
         try:
             canvas = editing_document_to_json_canvas(source)
             model = json_canvas_to_editing_document(
@@ -387,16 +397,35 @@ def build_native_viewer(
         semantic_mode = "editable-document"
     else:
         model = validate_representation_input(source)
-        svg = render_native_diagram(model)
+        if adaptive_preview:
+            try:
+                svg = render_adaptive_knowledge_map(
+                    model, time_budget_seconds=adaptive_time_budget_seconds,
+                )
+            except AdaptivePreviewUnavailable as exc:
+                adaptive_fallback = True
+                print(
+                    f"adaptive preview unavailable: {exc}; using standard renderer",
+                    file=sys.stderr,
+                )
+                svg = render_native_diagram(model)
+        else:
+            svg = render_native_diagram(model)
         semantic_filename = "representation.json"
         semantic_mode = "read-only"
     svg_payload = svg.encode("utf-8")
+    # Keep the canonical renderer artifact byte-identical on fallback.
+    # Only the viewer copy carries the requested-versus-effective layout marker.
+    viewer_svg = (
+        svg.replace("<svg ", '<svg data-adaptive-fallback="true" ', 1)
+        if adaptive_fallback else svg
+    )
     semantic_payload = _canonical_json(model)
     serialized_model = _serialized_embedded_model(model)
     rendered_title = html.escape(_bounded_html_title(str(model["title"])))
     projected_index_bytes = _project_rendered_index_bytes(
         rendered_title=rendered_title,
-        svg=svg,
+        svg=viewer_svg,
         serialized_model=serialized_model,
     )
     static_payloads = {
@@ -435,7 +464,7 @@ def build_native_viewer(
 
     index_payload = _render_index(
         rendered_title=rendered_title,
-        svg=svg,
+        svg=viewer_svg,
         model=model,
         serialized_model=serialized_model,
     ).encode("utf-8")
@@ -582,6 +611,8 @@ def _parser() -> argparse.ArgumentParser:
     build.add_argument("--output-dir", required=True, type=Path)
     build.add_argument("--serve-binding", default="127.0.0.1-only")
     build.add_argument("--public-base-path", default="")
+    build.add_argument("--adaptive-preview", action="store_true")
+    build.add_argument("--adaptive-time-budget", type=float)
 
     serve = commands.add_parser("serve", help="serve one local native viewer on loopback")
     serve.add_argument("--input", required=True, type=Path)
@@ -599,6 +630,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.output_dir,
                 serve_binding=args.serve_binding,
                 public_base_path=args.public_base_path,
+                adaptive_preview=args.adaptive_preview,
+                adaptive_time_budget_seconds=args.adaptive_time_budget,
             )
             print(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
             return 0
