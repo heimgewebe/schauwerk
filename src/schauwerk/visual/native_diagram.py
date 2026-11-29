@@ -4427,6 +4427,257 @@ def _render_node(
     return lines
 
 
+@dataclass(frozen=True)
+class _AdaptiveCard:
+    width: int
+    height: int
+    title: tuple[str, ...]
+    summary: tuple[str, ...]
+
+
+def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
+    """Plan a complete card at stable type sizes, before allocating space."""
+    candidates = []
+    for width in (160, 200, 240, 280, 320, 360, 400, 440):
+        title = tuple(_whole_word_lines(
+            str(node["label"]), size=20, max_width=width - 32,
+        ))
+        summary = tuple(_whole_word_lines(
+            str(node["summary"]), size=16, max_width=width - 32,
+        ))
+        if any(
+            max(_estimated_wrap_width(line, size=size),
+                _estimated_text_width(line, size=size)) > width - 32
+            for lines, size in ((title, 20), (summary, 16)) for line in lines
+        ):
+            continue
+        height = max(78, math.ceil((
+            44 + 23 * len(title) + (8 + 19 * len(summary) if summary else 0) + 12
+        ) / 4) * 4)
+        cost = width * height * (1 + .12 * abs(math.log(width / height / 1.6)))
+        candidates.append((cost, width, height, title, summary))
+    if not candidates:
+        raise RepresentationError("adaptive preview: text exceeds bounded card plan")
+    _, width, height, title, summary = min(candidates)
+    return _AdaptiveCard(width, height, title, summary)
+
+
+def render_adaptive_knowledge_map(value: Mapping[str, Any]) -> str:
+    """Experimental complete SVG preview; not the default production renderer.
+
+    Route each relation through its own allocated label rectangle. The two
+    certified legs terminate at opposite label sides; the hidden connector
+    within the rectangle preserves a single continuous semantic SVG path.
+    Failure is explicit: never silently omit a relation or truncate its text.
+    The preview budget is intentionally narrower than the production contract.
+    """
+    model = _normalized_input(value)
+    if model["intent"] != "knowledge_map":
+        raise RepresentationError("adaptive preview requires knowledge_map")
+    if len(model["nodes"]) > 32 or len(model["edges"]) > 48:
+        raise RepresentationError("adaptive preview exceeds experimental budget")
+    plans = {n["id"]: _adaptive_card(n) for n in model["nodes"]}
+    by_group = defaultdict(list)
+    for node in model["nodes"]:
+        by_group[node["group"]].append(node)
+    columns = [
+        (g["id"], g["label"], by_group[g["id"]]) for g in model["groups"]
+    ]
+    if by_group[None]:
+        columns.insert(len(columns) // 2, (None, "", by_group[None]))
+    columns = _knowledge_map_ordered_columns(columns, model["edges"])
+    nodes: list[dict[str, Any]] = []
+    groups = []
+    x = 48
+    gap, row_gap = 280, 144
+    for group_id, label, members in columns:
+        col_width = max([plans[n["id"]].width for n in members] + [160]) + 36
+        y = 196
+        for n in members:
+            card = plans[n["id"]]
+            nodes.append({
+                "id": n["id"], "type": "text",
+                "x": x + (col_width - card.width) // 2, "y": y,
+                "width": card.width, "height": card.height,
+            })
+            y += card.height + row_gap
+        if group_id is not None:
+            groups.append((group_id, label, x, 140, col_width, max(72, y-row_gap-140+28)))
+        x += col_width + gap
+    width = max(600, x - gap + 48)
+    height = max(n["y"] + n["height"] for n in nodes) + 48
+    lookup = {n["id"]: n for n in nodes}
+    obstacles = nodes + [
+        {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
+         "width": gw, "height": 44}
+        for i, (_, _, gx, gy, gw, _) in enumerate(groups)
+    ]
+
+    def box(node):
+        return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
+
+    def center(node):
+        bx, by, bw, bh = box(node)
+        return bx + bw / 2, by + bh / 2
+
+    def overlaps(a, b, margin=26):
+        return (a[0] < b[0]+b[2]+margin and b[0] < a[0]+a[2]+margin
+                and a[1] < b[1]+b[3]+margin and b[1] < a[1]+a[3]+margin)
+
+    routes: dict[str, tuple[Any, Any, tuple[float, ...], tuple[str, ...]]] = {}
+    prior: list[dict[str, Any]] = []
+    ordered = sorted(model["edges"], key=lambda e: (
+        -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
+    ))
+    for edge in ordered:
+        sid, tid, eid = edge["from"], edge["to"], edge["id"]
+        source, target = lookup[sid], lookup[tid]
+        sc, tc = center(source), center(target)
+        label_width = max(100, math.ceil(max(
+            max(_estimated_wrap_width(word, size=15), _estimated_text_width(word, size=15))
+            for word in str(edge["label"]).split()
+        )) + 20)
+        label_lines = tuple(_whole_word_lines(
+            str(edge["label"]), size=15, max_width=label_width-20,
+        ))
+        if label_width > 440 or len(label_lines) > 8:
+            raise RepresentationError("adaptive preview: label exceeds text budget")
+        label_height = 26 + 17 * (len(label_lines)-1)
+        mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
+        xs = {mid[0], sc[0], tc[0]}
+        ys = {mid[1], sc[1], tc[1]}
+        for obstacle in obstacles:
+            bx, by, bw, bh = box(obstacle)
+            xs.update((bx-label_width/2-26, bx+bw+label_width/2+26))
+            ys.update((by-label_height/2-26, by+bh+label_height/2+26))
+        candidates = []
+        for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
+            for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
+                rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
+                if (rect[0] < 16 or rect[1] < 112 or rect[0]+label_width > width-16
+                        or rect[1]+label_height > height-16):
+                    continue
+                if any(overlaps(rect, box(n)) for n in obstacles):
+                    continue
+                if any(_process_svg_path_hits_box(r.path, rect, padding=8)
+                       for r1, r2, _, _ in routes.values() for r in (r1, r2)):
+                    continue
+                cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
+                cost += .4 * math.dist((cx,cy), mid)
+                candidates.append((cost, cx, cy, rect))
+        for _, cx, cy, rect in sorted(candidates)[:32]:
+            label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
+                     "width": label_width, "height": label_height}
+            sides = sorted(
+                (("left","right"), ("right","left"), ("top","bottom"), ("bottom","top")),
+                key=lambda pair: math.dist(sc, (
+                    cx + {"left":-label_width/2,"right":label_width/2}.get(pair[0],0),
+                    cy + {"top":-label_height/2,"bottom":label_height/2}.get(pair[0],0),
+                )),
+            )
+            for entry, exit_side in sides:
+                first = _canvas_smart_route_edge(
+                    source, label, obstacles+[label], to_side=entry,
+                    prior_routes=prior[-12:], max_blockers=96,
+                )
+                if first is None:
+                    continue
+                first_trace = {"from": sid, "to": label["id"], "points": first.points}
+                second = _canvas_smart_route_edge(
+                    label, target, obstacles+[label], from_side=exit_side,
+                    prior_routes=prior[-12:]+[first_trace], max_blockers=96,
+                )
+                if second is None:
+                    continue
+                routes[eid] = (first, second, rect, label_lines)
+                obstacles.append(label)
+                prior.extend((first_trace, {
+                    "from": label["id"], "to": tid, "points": second.points,
+                }))
+                break
+            if eid in routes:
+                break
+        if eid not in routes:
+            raise RepresentationError(f"adaptive preview: no certified relation plan for {eid}")
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img" aria-labelledby="native-diagram-title" '
+        f'data-renderer="schauwerk-native-diagram-v1" data-layout="adaptive-preview" '
+        f'data-visual-grammar="{_xml_escape(GRAMMAR_SCHEMA_VERSION)}" data-intent="knowledge_map" '
+        f'data-input-digest="{_xml_escape(str(model["input_digest"]))}">',
+        f'<title id="native-diagram-title">{_xml_escape(model["title"])}</title>',
+        f'<desc>{_xml_escape(model["purpose"])}</desc>',
+        f'<rect width="{width}" height="{height}" fill="#f8fafc"/>',
+    ]
+    lines.extend(_marker_definitions())
+    lines.extend(_svg_text_lines([model["title"]], x=48, y=52, line_height=32,
+                                 size=28, weight=750, color="#172033"))
+    lines.extend(_svg_text_lines(_whole_word_lines(model["purpose"], size=15,
+                                 max_width=width-96), x=48, y=82, line_height=19,
+                                 size=15, weight=400, color="#52606d"))
+    for gid, caption, gx, gy, gw, gh in groups:
+        lines.extend((
+            f'<g id="native-group-{_xml_escape(gid)}" data-source-kind="group" '
+            f'data-source-id="{_xml_escape(gid)}">',
+            f'<title>{_xml_escape(caption)}</title>',
+            f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" rx="14" '
+            'fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>',
+        ))
+        lines.extend(_svg_text_lines([caption], x=gx+18, y=gy+28, size=16,
+                                     line_height=19, weight=600, color="#52606d"))
+        lines.append("</g>")
+    # Every label is opaque, and the router certified both legs against every
+    # foreign label. Clip only the hidden connection through its own label.
+    for edge in model["edges"]:
+        eid, kind = edge["id"], edge["kind"]
+        first, second, rect, label_lines = routes[eid]
+        bx, by, bw, bh = rect
+        ex, ey = second.points[0]
+        path = first.path + f" L {ex:.1f} {ey:.1f} " + second.path.split(" ", 3)[3]
+        color, dash, stroke = _EDGE_STYLE[kind]
+        arrow = "" if kind == "association" else f' marker-end="url(#native-arrow-{kind})"'
+        dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
+        clip_id = f"native-adaptive-edge-{eid}"
+        lines.extend((
+            f'<g id="native-edge-{_xml_escape(eid)}" data-source-kind="edge" '
+            f'data-source-id="{_xml_escape(eid)}" data-kind="{kind}" '
+            'data-route="adaptive-label-waypoint">',
+            f'<title>{_xml_escape(edge["label"])}</title>',
+            f'<clipPath id="{_xml_escape(clip_id)}"><path clip-rule="evenodd" '
+            f'd="M 0 0 H {width} V {height} H 0 Z M {bx} {by} H {bx+bw} '
+            f'V {by+bh} H {bx} Z"/></clipPath>',
+            f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke}" '
+            f'stroke-linejoin="round" stroke-linecap="round" '
+            f'clip-path="url(#{_xml_escape(clip_id)})"{dash_attr}{arrow}/>',
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="9" fill="#f8fafc"/>',
+        ))
+        lines.extend(_svg_text_lines(label_lines, x=bx+bw/2, y=by+18,
+                                     size=15, line_height=17, weight=600,
+                                     color=color, anchor="middle"))
+        lines.append("</g>")
+    for node in model["nodes"]:
+        nid, kind = node["id"], node["kind"]
+        bx, by, bw, bh = box(lookup[nid])
+        card = plans[nid]
+        fill, stroke, radius = _NODE_STYLE[kind]
+        lines.extend((
+            f'<g id="native-node-{_xml_escape(nid)}" data-source-kind="node" '
+            f'data-source-id="{_xml_escape(nid)}" data-kind="{kind}">',
+            f'<title>{_xml_escape(node["label"])}</title>',
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" '
+            f'rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
+        ))
+        lines.extend(_svg_text_lines(card.title, x=bx+16, y=by+34, size=20,
+                                     line_height=23, weight=700, color="#172033"))
+        lines.extend(_svg_text_lines(card.summary, x=bx+16,
+                                     y=by+44+23*len(card.title), size=16,
+                                     line_height=19, weight=400, color="#52606d"))
+        lines.append("</g>")
+    return "\n".join(lines + ["</svg>"]) + "\n"
+
+
 def render_native_diagram(
     value: Mapping[str, Any],
     *,
