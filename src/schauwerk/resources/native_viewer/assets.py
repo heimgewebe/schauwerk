@@ -1287,7 +1287,11 @@ const EMBEDDED_VIEWPORT_FIT_PADDING = Object.freeze({
   left: VIEWPORT_FIT_PADDING,
 });
 
-function setStatus(message) { status.textContent = message; }
+function setStatus(message) {
+  status.textContent = svg.dataset.adaptiveFallback === "true"
+    ? "Standardansicht · adaptive Vorschau nicht verfügbar · " + message
+    : message;
+}
 
 function viewportFitPadding(minimumPadding) {
   const barRect = document.querySelector(".viewer-bar")?.getBoundingClientRect();

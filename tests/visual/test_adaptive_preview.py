@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -15,11 +16,13 @@ from schauwerk.visual.native_viewer import build_native_viewer
 
 ROOT = Path(__file__).resolve().parents[2]
 
-def _chrome():
-    return shutil.which('google-chrome') or shutil.which('chromium')
 
-def _skip_or_fail_browser(message):
-    if os.environ.get('GITHUB_ACTIONS') == 'true':
+def _chrome() -> str | None:
+    return shutil.which("google-chrome") or shutil.which("chromium")
+
+
+def _skip_or_fail_browser(message: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
         pytest.fail(message)
     pytest.skip(message)
 
@@ -38,6 +41,11 @@ def test_adaptive_preview_budget_falls_back_to_standard_renderer(tmp_path: Path)
     )
     svg = (tmp_path / "fallback" / "diagram.svg").read_text(encoding="utf-8")
     assert svg == render_native_diagram(source)
+    index = (tmp_path / "fallback" / "index.html").read_text(encoding="utf-8")
+    assert 'data-adaptive-fallback="true"' in index
+    assert 'data-adaptive-fallback="true"' not in svg
+    app = (tmp_path / "fallback" / "app.js").read_text(encoding="utf-8")
+    assert "Standardansicht · adaptive Vorschau nicht verfügbar" in app
 
 
 def test_adaptive_viewer_drag_is_atomic(tmp_path: Path) -> None:
@@ -140,11 +148,43 @@ try {
             capture_output=True, text=True, timeout=90,
         )
         assert proc.returncode == 0, proc.stderr[-2000:]
-        import re
         error = re.search(r'data-adaptive-probe-error="([^"]*)"', proc.stdout)
         assert 'data-adaptive-probe="pass"' in proc.stdout, (
             error.group(1) if error else proc.stderr[-2000:]
         )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_adaptive_fallback_status_is_visible_in_browser(tmp_path: Path) -> None:
+    chrome = _chrome()
+    if chrome is None:
+        _skip_or_fail_browser("Chrome required for fallback status")
+        raise AssertionError("unreachable")
+    raw = json.loads(
+        (ROOT / "docs/operators/fixtures/golden/system-landscape-v1.json").read_text()
+    )
+    output = tmp_path / "fallback"
+    build_native_viewer(raw, output, adaptive_preview=True, adaptive_time_budget_seconds=0)
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(output))
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        proc = subprocess.run(
+            [chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+             "--disable-dev-shm-usage", "--disable-background-networking",
+             f"--user-data-dir={tmp_path / 'chrome'}", "--window-size=1024,768",
+             "--virtual-time-budget=3000", "--dump-dom",
+             f"http://127.0.0.1:{server.server_port}/index.html"],
+            capture_output=True, text=True, timeout=90,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        status = re.search(r'<span[^>]*id="status"[^>]*>(.*?)</span>', proc.stdout)
+        assert status and "Standardansicht · adaptive Vorschau nicht verfügbar" in status[1]
     finally:
         server.shutdown()
         server.server_close()

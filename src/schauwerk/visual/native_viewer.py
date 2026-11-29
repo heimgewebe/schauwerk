@@ -381,6 +381,7 @@ def build_native_viewer(
         raise NativeViewerError("loopback native viewer must not declare a public base path")
 
     document_mode = source.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
+    adaptive_fallback = False
     if document_mode:
         if adaptive_preview:
             raise NativeViewerError("adaptive preview requires a knowledge-map representation")
@@ -402,6 +403,7 @@ def build_native_viewer(
                     model, time_budget_seconds=adaptive_time_budget_seconds,
                 )
             except AdaptivePreviewUnavailable as exc:
+                adaptive_fallback = True
                 print(
                     f"adaptive preview unavailable: {exc}; using standard renderer",
                     file=sys.stderr,
@@ -412,12 +414,18 @@ def build_native_viewer(
         semantic_filename = "representation.json"
         semantic_mode = "read-only"
     svg_payload = svg.encode("utf-8")
+    # Keep the canonical renderer artifact byte-identical on fallback.
+    # Only the viewer copy carries the requested-versus-effective layout marker.
+    viewer_svg = (
+        svg.replace("<svg ", '<svg data-adaptive-fallback="true" ', 1)
+        if adaptive_fallback else svg
+    )
     semantic_payload = _canonical_json(model)
     serialized_model = _serialized_embedded_model(model)
     rendered_title = html.escape(_bounded_html_title(str(model["title"])))
     projected_index_bytes = _project_rendered_index_bytes(
         rendered_title=rendered_title,
-        svg=svg,
+        svg=viewer_svg,
         serialized_model=serialized_model,
     )
     static_payloads = {
@@ -456,7 +464,7 @@ def build_native_viewer(
 
     index_payload = _render_index(
         rendered_title=rendered_title,
-        svg=svg,
+        svg=viewer_svg,
         model=model,
         serialized_model=serialized_model,
     ).encode("utf-8")
