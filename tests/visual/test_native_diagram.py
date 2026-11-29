@@ -470,6 +470,63 @@ def test_narrative_feedback_loop_hugs_content_and_labels_the_return_near_target(
     assert not any(_boxes_overlap(label_box, box) for box in nodes.values())
 
 
+def test_knowledge_map_preserves_complete_compound_words_and_summaries() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = []
+    raw["nodes"] = [
+        {
+            "id": "language",
+            "label": "Lebensweltorientierung",
+            "kind": "concept",
+            "summary": (
+                "Zugang zu gesellschaftlichen Ressourcen, Beziehungen und Gestaltungsmöglichkeiten."
+            ),
+        },
+        {
+            "id": "expectations",
+            "label": "Institutionelle Erwartungen",
+            "kind": "concept",
+            "summary": (
+                "Politische, administrative und gesellschaftliche Anforderungen an Prävention, "
+                "Integration, Ordnung und messbare Ergebnisse."
+            ),
+        },
+    ]
+    raw["edges"] = []
+    root = _parse(render_native_diagram(raw))
+    source = {node["id"]: node for node in raw["nodes"]}
+    for node in root.iter():
+        if node.get("data-source-kind") != "node":
+            continue
+        model = source[node.get("data-source-id")]
+        texts = node.findall(f"{{{SVG_NAMESPACE}}}text")
+        label = " ".join(span.text or "" for span in texts[1])
+        summary = " ".join(span.text or "" for span in texts[2])
+        assert label == model["label"]
+        assert summary == model["summary"]
+
+def test_knowledge_map_relation_labels_prefer_complete_words() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = []
+    raw["nodes"] = [
+        {"id": "from_node", "label": "Ausgangspunkt", "kind": "concept"},
+        {"id": "to_node", "label": "Ziel", "kind": "concept"},
+    ]
+    raw["edges"] = [{
+        "id": "relation",
+        "from": "from_node",
+        "to": "to_node",
+        "label": "ermöglicht tatsächlichen Zugang",
+        "kind": "flow",
+    }]
+    root = _parse(render_native_diagram(raw))
+    edge = next(element for element in root.iter() if element.get("data-source-id") == "relation")
+    rendered = " ".join(
+        span.text or "" for text in edge.findall(f"{{{SVG_NAMESPACE}}}text") for span in text
+    )
+    assert rendered == raw["edges"][0]["label"]
+
+
 def test_narrow_knowledge_map_labels_remain_complete_without_ellipsis() -> None:
     raw = _load("system-landscape-v1.json")
     root = _parse(render_native_diagram(raw))
@@ -492,6 +549,120 @@ def test_narrow_knowledge_map_labels_remain_complete_without_ellipsis() -> None:
         assert "…" not in "".join(lines)
         assert text.attrib["font-size"] == "14"
         assert float(rect.attrib["width"]) <= 118.0
+
+
+def test_knowledge_map_expands_narrow_corridor_for_complete_words() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = [
+        {"id": "principles", "label": "Grundprinzipien"},
+        {"id": "practice", "label": "Praxis"},
+        {"id": "goals", "label": "Ziele"},
+    ]
+    raw["nodes"] = [
+        {"id": "voluntary", "label": "Freiwilligkeit", "kind": "concept", "group": "principles"},
+        {"id": "space", "label": "Freiräume", "kind": "concept", "group": "practice"},
+        {"id": "autonomy", "label": "Selbstbestimmung", "kind": "concept", "group": "goals"},
+    ]
+    raw["edges"] = [
+        {"id": "choice", "from": "voluntary", "to": "space",
+         "label": "sichert Wahlmöglichkeiten", "kind": "flow"},
+        {"id": "agency", "from": "space", "to": "autonomy",
+         "label": "eröffnet Handlungsspielräume", "kind": "flow"},
+    ]
+    root = _parse(render_native_diagram(raw))
+    node_boxes = {}
+    label_boxes = {}
+    for element in root.iter():
+        kind = element.get("data-source-kind")
+        element_id = element.get("data-source-id")
+        if kind == "node":
+            node_boxes[element_id] = _rect_box(element.find(f"{{{SVG_NAMESPACE}}}rect"))
+        elif kind == "edge":
+            expected = next(edge["label"] for edge in raw["edges"] if edge["id"] == element_id)
+            text = element.find(f"{{{SVG_NAMESPACE}}}text")
+            rect = element.find(f"{{{SVG_NAMESPACE}}}rect")
+            assert text is not None and rect is not None
+            assert " ".join(span.text or "" for span in text) == expected
+            assert float(text.attrib["font-size"]) >= 14
+            label_boxes[element_id] = _rect_box(rect)
+    assert len(label_boxes) == 2
+    assert len(node_boxes) == 3
+    assert all(
+        not _boxes_overlap(label, node)
+        for label in label_boxes.values() for node in node_boxes.values()
+    )
+    assert not _boxes_overlap(label_boxes["choice"], label_boxes["agency"])
+    assert node_boxes["space"][0] - node_boxes["voluntary"][0] > 376
+    assert node_boxes["autonomy"][0] - node_boxes["space"][0] > 376
+
+
+def test_adaptive_okja_preview_preserves_content_and_geometry() -> None:
+    from itertools import combinations
+
+    from schauwerk.visual.native_diagram import (
+        _process_paths_share_physical_stroke,
+        render_adaptive_knowledge_map,
+    )
+
+    raw = json.loads((ROOT / "tests/fixtures/okja-knowledge-map-v1.json").read_text())
+    svg = render_adaptive_knowledge_map(raw)
+    root = _parse(svg)
+    nodes = _node_boxes(root)
+    labels = _edge_label_boxes(root)
+    paths = _edge_paths(root)
+    assert set(nodes) == {n["id"] for n in raw["nodes"]}
+    assert set(labels) == {e["id"] for e in raw["edges"]}
+    assert set(paths) == set(labels)
+    assert sum(
+        _process_paths_share_physical_stroke(first, second)
+        for first, second in combinations(paths.values(), 2)
+    ) <= 2
+    assert len(set(b[2:] for b in nodes.values())) > 1
+    assert set(_source_ids(root, "group")) == {g["id"] for g in raw["groups"]}
+    assert all(not _boxes_overlap(a, b) for a, b in combinations(nodes.values(), 2))
+    assert all(not _boxes_overlap(a, b) for a, b in combinations(labels.values(), 2))
+    assert all(not _boxes_overlap(a, b) for a in nodes.values() for b in labels.values())
+    for edge in raw["edges"]:
+        path = paths[edge["id"]]
+        segments = _process_svg_stroke_segments(path)
+        assert segments
+        for point, node_id in ((segments[0][0], edge["from"]), (segments[-1][-1], edge["to"])):
+            x, y, w, h = nodes[node_id]
+            px, py = point
+            assert x-.1 <= px <= x+w+.1 and y-.1 <= py <= y+h+.1
+            assert min(abs(px-x), abs(px-x-w), abs(py-y), abs(py-y-h)) <= .1
+        for node_id, rect in nodes.items():
+            if node_id not in {edge["from"], edge["to"]}:
+                assert not _process_svg_path_hits_box(path, rect)
+        for edge_id, rect in labels.items():
+            if edge_id != edge["id"]:
+                assert not _process_svg_path_hits_box(path, rect)
+    for element in root.iter():
+        kind = element.get("data-source-kind")
+        if kind not in {"node", "edge"}:
+            continue
+        source = next(
+            item for item in raw["nodes" if kind == "node" else "edges"]
+            if item["id"] == element.get("data-source-id")
+        )
+        expected = [source["label"]]
+        if kind == "node" and source.get("summary"):
+            expected.append(source["summary"])
+        actual = [
+            " ".join(span.text or "" for span in text)
+            for text in element.findall(f"{{{SVG_NAMESPACE}}}text")
+        ]
+        assert actual == expected
+
+
+def test_adaptive_preview_rejects_unrepresentable_text_explicitly() -> None:
+    from schauwerk.visual.native_diagram import render_adaptive_knowledge_map
+
+    raw = _load("system-landscape-v1.json")
+    raw["intent"] = "knowledge_map"
+    raw["nodes"][0]["label"] = "W" * 120
+    with pytest.raises(RepresentationError, match="text exceeds bounded card plan"):
+        render_adaptive_knowledge_map(raw)
 
 
 def test_narrative_summary_wrapping_avoids_nonfinal_single_word_orphans() -> None:
@@ -10457,174 +10628,3 @@ def test_local_loop_reserve_preserves_uniform_layout_when_mixed_plan_fails():
     assert render_native_diagram(raw) == render_native_diagram(
         raw, _process_uniform_loop_reserve=True,
     )
-
-
-def test_knowledge_map_preserves_complete_compound_words_and_summaries() -> None:
-    raw = _load("system-landscape-v1.json")
-    raw["groups"] = []
-    raw["nodes"] = [
-        {
-            "id": "language",
-            "label": "Lebensweltorientierung",
-            "kind": "concept",
-            "summary": (
-                "Zugang zu gesellschaftlichen Ressourcen, Beziehungen und Gestaltungsmöglichkeiten."
-            ),
-        },
-        {
-            "id": "expectations",
-            "label": "Institutionelle Erwartungen",
-            "kind": "concept",
-            "summary": (
-                "Politische, administrative und gesellschaftliche Anforderungen an Prävention, "
-                "Integration, Ordnung und messbare Ergebnisse."
-            ),
-        },
-    ]
-    raw["edges"] = []
-    root = _parse(render_native_diagram(raw))
-    source = {node["id"]: node for node in raw["nodes"]}
-    for node in root.iter():
-        if node.get("data-source-kind") != "node":
-            continue
-        model = source[node.get("data-source-id")]
-        texts = node.findall(f"{{{SVG_NAMESPACE}}}text")
-        label = " ".join(span.text or "" for span in texts[1])
-        summary = " ".join(span.text or "" for span in texts[2])
-        assert label == model["label"]
-        assert summary == model["summary"]
-
-def test_knowledge_map_relation_labels_prefer_complete_words() -> None:
-    raw = _load("system-landscape-v1.json")
-    raw["groups"] = []
-    raw["nodes"] = [
-        {"id": "from_node", "label": "Ausgangspunkt", "kind": "concept"},
-        {"id": "to_node", "label": "Ziel", "kind": "concept"},
-    ]
-    raw["edges"] = [{
-        "id": "relation",
-        "from": "from_node",
-        "to": "to_node",
-        "label": "ermöglicht tatsächlichen Zugang",
-        "kind": "flow",
-    }]
-    root = _parse(render_native_diagram(raw))
-    edge = next(element for element in root.iter() if element.get("data-source-id") == "relation")
-    rendered = " ".join(
-        span.text or "" for text in edge.findall(f"{{{SVG_NAMESPACE}}}text") for span in text
-    )
-    assert rendered == raw["edges"][0]["label"]
-
-
-def test_knowledge_map_expands_narrow_corridor_for_complete_words() -> None:
-    raw = _load("system-landscape-v1.json")
-    raw["groups"] = [
-        {"id": "principles", "label": "Grundprinzipien"},
-        {"id": "practice", "label": "Praxis"},
-        {"id": "goals", "label": "Ziele"},
-    ]
-    raw["nodes"] = [
-        {"id": "voluntary", "label": "Freiwilligkeit", "kind": "concept", "group": "principles"},
-        {"id": "space", "label": "Freiräume", "kind": "concept", "group": "practice"},
-        {"id": "autonomy", "label": "Selbstbestimmung", "kind": "concept", "group": "goals"},
-    ]
-    raw["edges"] = [
-        {"id": "choice", "from": "voluntary", "to": "space",
-         "label": "sichert Wahlmöglichkeiten", "kind": "flow"},
-        {"id": "agency", "from": "space", "to": "autonomy",
-         "label": "eröffnet Handlungsspielräume", "kind": "flow"},
-    ]
-    root = _parse(render_native_diagram(raw))
-    node_boxes = {}
-    label_boxes = {}
-    for element in root.iter():
-        kind = element.get("data-source-kind")
-        element_id = element.get("data-source-id")
-        if kind == "node":
-            node_boxes[element_id] = _rect_box(element.find(f"{{{SVG_NAMESPACE}}}rect"))
-        elif kind == "edge":
-            expected = next(edge["label"] for edge in raw["edges"] if edge["id"] == element_id)
-            text = element.find(f"{{{SVG_NAMESPACE}}}text")
-            rect = element.find(f"{{{SVG_NAMESPACE}}}rect")
-            assert text is not None and rect is not None
-            assert " ".join(span.text or "" for span in text) == expected
-            assert float(text.attrib["font-size"]) >= 14
-            label_boxes[element_id] = _rect_box(rect)
-    assert len(label_boxes) == 2
-    assert len(node_boxes) == 3
-    assert all(
-        not _boxes_overlap(label, node)
-        for label in label_boxes.values() for node in node_boxes.values()
-    )
-    assert not _boxes_overlap(label_boxes["choice"], label_boxes["agency"])
-    assert node_boxes["space"][0] - node_boxes["voluntary"][0] > 376
-    assert node_boxes["autonomy"][0] - node_boxes["space"][0] > 376
-
-
-def test_adaptive_okja_preview_preserves_content_and_geometry() -> None:
-    from itertools import combinations
-
-    from schauwerk.visual.native_diagram import (
-        _process_paths_share_physical_stroke,
-        render_adaptive_knowledge_map,
-    )
-
-    raw = json.loads((ROOT / "tests/fixtures/okja-knowledge-map-v1.json").read_text())
-    svg = render_adaptive_knowledge_map(raw)
-    root = _parse(svg)
-    nodes = _node_boxes(root)
-    labels = _edge_label_boxes(root)
-    paths = _edge_paths(root)
-    assert set(nodes) == {n["id"] for n in raw["nodes"]}
-    assert set(labels) == {e["id"] for e in raw["edges"]}
-    assert set(paths) == set(labels)
-    assert sum(
-        _process_paths_share_physical_stroke(first, second)
-        for first, second in combinations(paths.values(), 2)
-    ) <= 2
-    assert len(set(b[2:] for b in nodes.values())) > 1
-    assert set(_source_ids(root, "group")) == {g["id"] for g in raw["groups"]}
-    assert all(not _boxes_overlap(a, b) for a, b in combinations(nodes.values(), 2))
-    assert all(not _boxes_overlap(a, b) for a, b in combinations(labels.values(), 2))
-    assert all(not _boxes_overlap(a, b) for a in nodes.values() for b in labels.values())
-    for edge in raw["edges"]:
-        path = paths[edge["id"]]
-        segments = _process_svg_stroke_segments(path)
-        assert segments
-        for point, node_id in ((segments[0][0], edge["from"]), (segments[-1][-1], edge["to"])):
-            x, y, w, h = nodes[node_id]
-            px, py = point
-            assert x-.1 <= px <= x+w+.1 and y-.1 <= py <= y+h+.1
-            assert min(abs(px-x), abs(px-x-w), abs(py-y), abs(py-y-h)) <= .1
-        for node_id, rect in nodes.items():
-            if node_id not in {edge["from"], edge["to"]}:
-                assert not _process_svg_path_hits_box(path, rect)
-        for edge_id, rect in labels.items():
-            if edge_id != edge["id"]:
-                assert not _process_svg_path_hits_box(path, rect)
-    for element in root.iter():
-        kind = element.get("data-source-kind")
-        if kind not in {"node", "edge"}:
-            continue
-        source = next(
-            item for item in raw["nodes" if kind == "node" else "edges"]
-            if item["id"] == element.get("data-source-id")
-        )
-        expected = [source["label"]]
-        if kind == "node" and source.get("summary"):
-            expected.append(source["summary"])
-        actual = [
-            " ".join(span.text or "" for span in text)
-            for text in element.findall(f"{{{SVG_NAMESPACE}}}text")
-        ]
-        assert actual == expected
-
-
-def test_adaptive_preview_rejects_unrepresentable_text_explicitly() -> None:
-    from schauwerk.visual.native_diagram import render_adaptive_knowledge_map
-
-    raw = _load("system-landscape-v1.json")
-    raw["intent"] = "knowledge_map"
-    raw["nodes"][0]["label"] = "W" * 120
-    with pytest.raises(RepresentationError, match="text exceeds bounded card plan"):
-        render_adaptive_knowledge_map(raw)
