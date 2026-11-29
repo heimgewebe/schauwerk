@@ -4497,7 +4497,25 @@ def render_adaptive_knowledge_map(
     columns = [
         (g["id"], g["label"], by_group[g["id"]]) for g in model["groups"]
     ]
-    if by_group[None]:
+    if not columns and len(by_group[None]) >= 4:
+        # Internal balanced columns are geometry, not semantic groups.
+        members = list(by_group[None])
+        count = min(5, math.ceil(math.sqrt(len(members))))
+        neighbors: dict[str, set[str]] = defaultdict(set)
+        for edge in model["edges"]:
+            if edge["from"] != edge["to"]:
+                neighbors[edge["from"]].add(edge["to"])
+                neighbors[edge["to"]].add(edge["from"])
+        ranked = sorted(members, key=lambda n: (-len(neighbors[n["id"]]), n["id"]))
+        hub = ranked[0]
+        if len(neighbors[hub["id"]]) >= max(3, len(neighbors[ranked[1]["id"]])+2):
+            members.remove(hub)
+            members.insert(len(members)//2, hub)
+        columns = [
+            (None, "", members[i*len(members)//count:(i+1)*len(members)//count])
+            for i in range(count)
+        ]
+    elif by_group[None]:
         columns.insert(len(columns) // 2, (None, "", by_group[None]))
     columns = _knowledge_map_ordered_columns(columns, model["edges"])
     nodes: list[dict[str, Any]] = []

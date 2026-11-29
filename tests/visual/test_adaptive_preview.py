@@ -282,3 +282,77 @@ document.documentElement.dataset.headerIssues=JSON.stringify(issues);
     assert proc.returncode == 0, proc.stderr[-2000:]
     issues = re.search(r'data-header-issues="([^"]*)"', proc.stdout)
     assert 'data-header-probe="pass"' in proc.stdout, issues[1] if issues else proc.stderr
+
+
+@pytest.mark.parametrize("kind", ["star", "okja"])
+def test_adaptive_ungrouped_layout_preserves_relations_without_fake_groups(kind: str) -> None:
+    import itertools
+    import math
+    import xml.etree.ElementTree as ET
+
+    from schauwerk.visual.native_diagram import (
+        _process_paths_share_physical_stroke,
+        _process_svg_path_hits_box,
+        _process_svg_stroke_segments,
+        render_adaptive_knowledge_map,
+    )
+
+    raw = json.loads((ROOT / "tests/fixtures/okja-knowledge-map-v1.json").read_text())
+    raw["groups"] = []
+    for node in raw["nodes"]:
+        node.pop("group", None)
+    if kind == "star":
+        raw["nodes"] = [
+            {"id": f"n{i}", "label": "Zentraler Begriff" if i == 0 else f"Thema {i}",
+             "kind": "concept", "summary": "Ein kurzer relevanter Aspekt."}
+            for i in range(32)
+        ]
+        raw["edges"] = [
+            {"id": f"e{i}", "from": "n0", "to": f"n{i}", "kind": "association",
+             "label": "gehört zu"}
+            for i in range(1, 32)
+        ]
+    root = ET.fromstring(render_adaptive_knowledge_map(raw))
+    ns = "{http://www.w3.org/2000/svg}"
+    nodes = {}
+    labels = {}
+    paths = {}
+    for element in root.iter():
+        role = element.get("data-source-kind")
+        assert role != "group"
+        if role not in {"node", "edge"}:
+            continue
+        key = element.get("data-source-id")
+        rect = element.find(ns + "rect")
+        bounds = tuple(float(rect.get(name)) for name in ("x", "y", "width", "height"))
+        if role == "node":
+            nodes[key] = bounds
+        else:
+            labels[key] = bounds
+            paths[key] = element.find(ns + "path").get("d")
+    assert set(nodes) == {n["id"] for n in raw["nodes"]}
+    assert set(paths) == set(labels) == {e["id"] for e in raw["edges"]}
+    assert len({box[0] for box in nodes.values()}) > 1
+    _, _, width, height = map(float, root.get("viewBox").split())
+    assert .7 < width / height < 2
+    for edge in raw["edges"]:
+        path = paths[edge["id"]]
+        for key, rect in nodes.items():
+            if key not in {edge["from"], edge["to"]}:
+                assert not _process_svg_path_hits_box(path, rect)
+        for key, rect in labels.items():
+            if key != edge["id"]:
+                assert not _process_svg_path_hits_box(path, rect)
+    if kind == "star":
+        x, _, w, _ = nodes["n0"]
+        assert .3 * width < x + w / 2 < .7 * width
+        assert sum(
+            _process_paths_share_physical_stroke(a, b)
+            for a, b in itertools.combinations(paths.values(), 2)
+        ) <= 3
+        length = sum(
+            math.dist(a, b)
+            for path in paths.values() for segment in _process_svg_stroke_segments(path)
+            for a, b in zip(segment, segment[1:])
+        )
+        assert length < 40000
