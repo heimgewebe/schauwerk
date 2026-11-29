@@ -1456,7 +1456,7 @@ def test_process_bottom_row_two_line_feedback_reserves_footer() -> None:
     )
 
 
-def test_group_header_clip_ids_do_not_collide_with_real_ungrouped_group_id() -> None:
+def test_real_ungrouped_group_id_is_not_confused_with_placement_region() -> None:
     raw = _load("system-landscape-v1.json")
     raw["groups"] = [{"id": "ungrouped", "label": "Echte Gruppe"}]
     raw["nodes"] = [
@@ -1472,7 +1472,7 @@ def test_group_header_clip_ids_do_not_collide_with_real_ungrouped_group_id() -> 
             "label": "Draußen",
             "kind": "system",
             "group": None,
-            "summary": "Im synthetischen Bereich.",
+            "summary": "Ohne Gruppenzugehörigkeit.",
         },
     ]
     raw["edges"] = []
@@ -1483,8 +1483,10 @@ def test_group_header_clip_ids_do_not_collide_with_real_ungrouped_group_id() -> 
     ]
     assert len(clip_ids) == len(set(clip_ids))
     region_clips = [clip_id for clip_id in clip_ids if clip_id.startswith("native-clip-region-")]
-    assert len(region_clips) == 2
-    assert len(set(region_clips)) == 2
+    assert len(region_clips) == 1
+    assert _source_ids(root, "group") == ["ungrouped"]
+    assert _source_ids(root, "node") == ["inside", "outside"]
+    assert not any(e.get("data-renderer-region") == "ungrouped" for e in root.iter())
 
 
 def test_process_upper_row_reverse_feedback_uses_local_row_gap_lane() -> None:
@@ -10457,3 +10459,27 @@ def test_local_loop_reserve_preserves_uniform_layout_when_mixed_plan_fails():
     assert render_native_diagram(raw) == render_native_diagram(
         raw, _process_uniform_loop_reserve=True,
     )
+
+
+def test_native_cards_omit_redundant_left_stripe_and_synthetic_group() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = [{"id": "theme", "label": "Thema"}]
+    raw["nodes"] = [
+        {"id": "inside", "label": "Thema", "kind": "concept", "group": "theme"},
+        {"id": "lead", "label": "Leitbegriff", "kind": "concept"},
+        {"id": "people", "label": "Menschen", "kind": "human"},
+        {"id": "risk", "label": "Risiko", "kind": "risk"},
+    ]
+    raw["edges"] = []
+    root = _parse(render_native_diagram(raw))
+    assert _source_ids(root, "group") == ["theme"]
+    assert set(_source_ids(root, "node")) == {"inside", "lead", "people", "risk"}
+    assert not any(e.get("data-renderer-region") == "ungrouped" for e in root.iter())
+    for node in root.iter():
+        if node.get("data-source-kind") != "node":
+            continue
+        rect = node.find(f"{{{SVG_NAMESPACE}}}rect")
+        assert rect is not None
+        x, y, _, height = _rect_box(rect)
+        stripe = f"M {int(x) + 5} {int(y) + 18} V {int(y + height) - 18}"
+        assert all(path.get("d") != stripe for path in node.findall(f"{{{SVG_NAMESPACE}}}path"))
