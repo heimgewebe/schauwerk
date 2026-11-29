@@ -1,0 +1,530 @@
+{
+  "schema_version": "schauwerk-representation-input.v1",
+  "id": "offene_kinder_und_jugendarbeit",
+  "title": "Offene Kinder- und Jugendarbeit",
+  "purpose": "Übersicht über Grundlagen, pädagogische Praxis, gesellschaftliche Funktionen, Ziele und grundlegende Spannungsverhältnisse der Offenen Kinder- und Jugendarbeit.",
+  "intent": "knowledge_map",
+  "groups": [
+    {
+      "id": "grundprinzipien",
+      "label": "Grundprinzipien"
+    },
+    {
+      "id": "paedagogische_praxis",
+      "label": "Pädagogische Praxis"
+    },
+    {
+      "id": "ziele",
+      "label": "Entwicklung und Emanzipation"
+    },
+    {
+      "id": "rahmenbedingungen",
+      "label": "Gesellschaftlicher Rahmen"
+    },
+    {
+      "id": "spannungsverhaeltnisse",
+      "label": "Spannungen und Widersprüche"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "okja",
+      "label": "Offene Kinder- und Jugendarbeit",
+      "kind": "concept",
+      "summary": "Eigenständiges pädagogisches Handlungsfeld der Kinder- und Jugendhilfe außerhalb von Familie und Schule."
+    },
+    {
+      "id": "junge_menschen",
+      "label": "Kinder und Jugendliche",
+      "kind": "human",
+      "summary": "Eigenständige Subjekte mit Bedürfnissen, Interessen, Rechten und unterschiedlichen Lebenslagen."
+    },
+    {
+      "id": "offenheit",
+      "label": "Offenheit",
+      "kind": "concept",
+      "group": "grundprinzipien",
+      "summary": "Zugang unabhängig von Herkunft, Leistungsfähigkeit, Zugehörigkeit oder sozialen Voraussetzungen."
+    },
+    {
+      "id": "freiwilligkeit",
+      "label": "Freiwilligkeit",
+      "kind": "concept",
+      "group": "grundprinzipien",
+      "summary": "Teilnahme, Verweildauer und Engagement beruhen grundsätzlich auf eigenen Entscheidungen."
+    },
+    {
+      "id": "partizipation",
+      "label": "Partizipation",
+      "kind": "concept",
+      "group": "grundprinzipien",
+      "summary": "Mitbestimmung und tatsächliche Einflussnahme auf Angebote, Regeln und Räume."
+    },
+    {
+      "id": "lebensweltorientierung",
+      "label": "Lebensweltorientierung",
+      "kind": "concept",
+      "group": "grundprinzipien",
+      "summary": "Ausgangspunkt sind die Alltagserfahrungen, Interessen und Bedürfnisse junger Menschen."
+    },
+    {
+      "id": "niedrigschwelligkeit",
+      "label": "Niedrigschwelligkeit",
+      "kind": "concept",
+      "group": "grundprinzipien",
+      "summary": "Möglichst geringe finanzielle, räumliche, institutionelle und soziale Zugangshürden."
+    },
+    {
+      "id": "beziehungsarbeit",
+      "label": "Beziehungsarbeit",
+      "kind": "action",
+      "group": "paedagogische_praxis",
+      "summary": "Verlässliche, anerkennende und professionelle Beziehungen als Grundlage pädagogischer Prozesse."
+    },
+    {
+      "id": "vertrauen",
+      "label": "Vertrauen",
+      "kind": "concept",
+      "group": "paedagogische_praxis",
+      "summary": "Entsteht durch Verlässlichkeit, Transparenz, Anerkennung und respektierten Handlungsspielraum."
+    },
+    {
+      "id": "freiraeume",
+      "label": "Freiräume und Aneignung",
+      "kind": "concept",
+      "group": "paedagogische_praxis",
+      "summary": "Räume für Begegnung, Rückzug, Experimentieren und selbstbestimmte Gestaltung."
+    },
+    {
+      "id": "informelle_bildung",
+      "label": "Informelle Bildung",
+      "kind": "concept",
+      "group": "paedagogische_praxis",
+      "summary": "Lernen durch Alltagserfahrungen, Spiel, Konflikte, Zusammenarbeit und eigenständiges Handeln."
+    },
+    {
+      "id": "beratung",
+      "label": "Beratung und Unterstützung",
+      "kind": "action",
+      "group": "paedagogische_praxis",
+      "summary": "Bedarfsorientierte Begleitung bei persönlichen, sozialen und institutionellen Herausforderungen."
+    },
+    {
+      "id": "selbstbestimmung",
+      "label": "Selbstbestimmung",
+      "kind": "concept",
+      "group": "ziele",
+      "summary": "Eigene Interessen erkennen, Entscheidungen treffen und das eigene Leben mitgestalten."
+    },
+    {
+      "id": "selbstwirksamkeit",
+      "label": "Selbstwirksamkeit",
+      "kind": "concept",
+      "group": "ziele",
+      "summary": "Die Erfahrung, durch eigenes Handeln tatsächlich etwas bewirken zu können."
+    },
+    {
+      "id": "soziale_teilhabe",
+      "label": "Soziale Teilhabe",
+      "kind": "concept",
+      "group": "ziele",
+      "summary": "Zugang zu gesellschaftlichen Ressourcen, Beziehungen und Gestaltungsmöglichkeiten."
+    },
+    {
+      "id": "demokratiebildung",
+      "label": "Demokratiebildung",
+      "kind": "concept",
+      "group": "ziele",
+      "summary": "Demokratie als gelebte Praxis des Aushandelns, Mitentscheidens und Austragens von Interessenkonflikten."
+    },
+    {
+      "id": "emanzipation",
+      "label": "Emanzipation",
+      "kind": "concept",
+      "group": "ziele",
+      "summary": "Erweiterung individueller und kollektiver Handlungsmöglichkeiten sowie kritische Auseinandersetzung mit Herrschaftsverhältnissen."
+    },
+    {
+      "id": "jugendhilfe",
+      "label": "Kinder- und Jugendhilfe",
+      "kind": "system",
+      "group": "rahmenbedingungen",
+      "summary": "Rechtlicher, fachlicher und institutioneller Rahmen der Jugendarbeit."
+    },
+    {
+      "id": "sozialraum",
+      "label": "Sozialraum",
+      "kind": "concept",
+      "group": "rahmenbedingungen",
+      "summary": "Räumliche, soziale und kulturelle Lebensbedingungen einschließlich lokaler Netzwerke und Ressourcen."
+    },
+    {
+      "id": "ressourcen",
+      "label": "Personal, Räume und Finanzierung",
+      "kind": "concept",
+      "group": "rahmenbedingungen",
+      "summary": "Materielle und organisatorische Voraussetzungen kontinuierlicher pädagogischer Arbeit."
+    },
+    {
+      "id": "soziale_ungleichheit",
+      "label": "Soziale Ungleichheit",
+      "kind": "risk",
+      "group": "rahmenbedingungen",
+      "summary": "Ungleich verteilte Ressourcen, gesellschaftliche Ausschlüsse und unterschiedliche Entwicklungsmöglichkeiten."
+    },
+    {
+      "id": "schutzauftrag",
+      "label": "Schutzauftrag",
+      "kind": "concept",
+      "group": "spannungsverhaeltnisse",
+      "summary": "Verantwortung für den Schutz junger Menschen vor Gewalt, Gefährdung und Grenzverletzungen."
+    },
+    {
+      "id": "machtasymmetrie",
+      "label": "Pädagogische Macht",
+      "kind": "risk",
+      "group": "spannungsverhaeltnisse",
+      "summary": "Ungleich verteilte Entscheidungsbefugnisse zwischen Fachkräften und jungen Menschen."
+    },
+    {
+      "id": "institutionelle_erwartungen",
+      "label": "Institutionelle Erwartungen",
+      "kind": "concept",
+      "group": "spannungsverhaeltnisse",
+      "summary": "Politische, administrative und gesellschaftliche Anforderungen an Prävention, Integration, Ordnung und messbare Ergebnisse."
+    },
+    {
+      "id": "funktionalisierung",
+      "label": "Funktionalisierung",
+      "kind": "risk",
+      "group": "spannungsverhaeltnisse",
+      "summary": "Gefahr der Unterordnung pädagogischer Arbeit unter fremdbestimmte gesellschaftliche oder institutionelle Zwecke."
+    },
+    {
+      "id": "professionelle_reflexion",
+      "label": "Professionelle Reflexion",
+      "kind": "action",
+      "group": "spannungsverhaeltnisse",
+      "summary": "Kontinuierliche Auseinandersetzung mit Macht, Verantwortung, eigenen Interessen und widersprüchlichen Anforderungen."
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_okja_jugend",
+      "from": "okja",
+      "to": "junge_menschen",
+      "label": "eröffnet Handlungsmöglichkeiten",
+      "kind": "flow"
+    },
+    {
+      "id": "e_jugend_okja",
+      "from": "junge_menschen",
+      "to": "okja",
+      "label": "gestalten und verändern",
+      "kind": "feedback"
+    },
+    {
+      "id": "e_okja_offenheit",
+      "from": "okja",
+      "to": "offenheit",
+      "label": "beruht auf",
+      "kind": "association"
+    },
+    {
+      "id": "e_okja_freiwilligkeit",
+      "from": "okja",
+      "to": "freiwilligkeit",
+      "label": "beruht auf",
+      "kind": "association"
+    },
+    {
+      "id": "e_okja_partizipation",
+      "from": "okja",
+      "to": "partizipation",
+      "label": "verwirklicht",
+      "kind": "association"
+    },
+    {
+      "id": "e_okja_lebenswelt",
+      "from": "okja",
+      "to": "lebensweltorientierung",
+      "label": "orientiert sich an",
+      "kind": "association"
+    },
+    {
+      "id": "e_niedrig_offenheit",
+      "from": "niedrigschwelligkeit",
+      "to": "offenheit",
+      "label": "ermöglicht tatsächlichen Zugang",
+      "kind": "flow"
+    },
+    {
+      "id": "e_ungleichheit_zugang",
+      "from": "soziale_ungleichheit",
+      "to": "niedrigschwelligkeit",
+      "label": "erfordert Barrierenabbau",
+      "kind": "association"
+    },
+    {
+      "id": "e_lebenswelt_sozialraum",
+      "from": "lebensweltorientierung",
+      "to": "sozialraum",
+      "label": "berücksichtigt Lebensbedingungen",
+      "kind": "association"
+    },
+    {
+      "id": "e_okja_beziehung",
+      "from": "okja",
+      "to": "beziehungsarbeit",
+      "label": "arbeitet durch",
+      "kind": "flow"
+    },
+    {
+      "id": "e_beziehung_vertrauen",
+      "from": "beziehungsarbeit",
+      "to": "vertrauen",
+      "label": "entwickelt",
+      "kind": "flow"
+    },
+    {
+      "id": "e_vertrauen_beratung",
+      "from": "vertrauen",
+      "to": "beratung",
+      "label": "ermöglicht Offenheit",
+      "kind": "flow"
+    },
+    {
+      "id": "e_beratung_beziehung",
+      "from": "beratung",
+      "to": "beziehungsarbeit",
+      "label": "vertieft bei Verlässlichkeit",
+      "kind": "feedback"
+    },
+    {
+      "id": "e_okja_freiraum",
+      "from": "okja",
+      "to": "freiraeume",
+      "label": "stellt bereit",
+      "kind": "flow"
+    },
+    {
+      "id": "e_freiwilligkeit_freiraum",
+      "from": "freiwilligkeit",
+      "to": "freiraeume",
+      "label": "sichert Wahlmöglichkeiten",
+      "kind": "flow"
+    },
+    {
+      "id": "e_freiraum_bildung",
+      "from": "freiraeume",
+      "to": "informelle_bildung",
+      "label": "ermöglicht Erfahrungen",
+      "kind": "flow"
+    },
+    {
+      "id": "e_freiraum_selbstbestimmung",
+      "from": "freiraeume",
+      "to": "selbstbestimmung",
+      "label": "eröffnet Handlungsspielräume",
+      "kind": "flow"
+    },
+    {
+      "id": "e_bildung_selbstwirksamkeit",
+      "from": "informelle_bildung",
+      "to": "selbstwirksamkeit",
+      "label": "kann stärken",
+      "kind": "flow"
+    },
+    {
+      "id": "e_partizipation_selbstwirksamkeit",
+      "from": "partizipation",
+      "to": "selbstwirksamkeit",
+      "label": "macht Einfluss erfahrbar",
+      "kind": "flow"
+    },
+    {
+      "id": "e_partizipation_demokratie",
+      "from": "partizipation",
+      "to": "demokratiebildung",
+      "label": "ermöglicht gelebte Demokratie",
+      "kind": "flow"
+    },
+    {
+      "id": "e_offenheit_teilhabe",
+      "from": "offenheit",
+      "to": "soziale_teilhabe",
+      "label": "erweitert Zugangschancen",
+      "kind": "flow"
+    },
+    {
+      "id": "e_beratung_teilhabe",
+      "from": "beratung",
+      "to": "soziale_teilhabe",
+      "label": "unterstützt",
+      "kind": "flow"
+    },
+    {
+      "id": "e_selbstwirksamkeit_selbstbestimmung",
+      "from": "selbstwirksamkeit",
+      "to": "selbstbestimmung",
+      "label": "stärkt",
+      "kind": "flow"
+    },
+    {
+      "id": "e_selbstbestimmung_emanzipation",
+      "from": "selbstbestimmung",
+      "to": "emanzipation",
+      "label": "bildet Grundlage",
+      "kind": "association"
+    },
+    {
+      "id": "e_demokratie_emanzipation",
+      "from": "demokratiebildung",
+      "to": "emanzipation",
+      "label": "stärkt kollektive Handlungsfähigkeit",
+      "kind": "flow"
+    },
+    {
+      "id": "e_teilhabe_emanzipation",
+      "from": "soziale_teilhabe",
+      "to": "emanzipation",
+      "label": "erweitert Möglichkeiten",
+      "kind": "flow"
+    },
+    {
+      "id": "e_jugendhilfe_okja",
+      "from": "jugendhilfe",
+      "to": "okja",
+      "label": "bildet institutionellen Rahmen",
+      "kind": "authority"
+    },
+    {
+      "id": "e_ressourcen_okja",
+      "from": "ressourcen",
+      "to": "okja",
+      "label": "ermöglichen und begrenzen",
+      "kind": "flow"
+    },
+    {
+      "id": "e_sozialraum_jugend",
+      "from": "sozialraum",
+      "to": "junge_menschen",
+      "label": "prägt Lebensbedingungen",
+      "kind": "association"
+    },
+    {
+      "id": "e_ungleichheit_teilhabe",
+      "from": "soziale_ungleichheit",
+      "to": "soziale_teilhabe",
+      "label": "erschwert",
+      "kind": "risk"
+    },
+    {
+      "id": "e_okja_ungleichheit",
+      "from": "okja",
+      "to": "soziale_ungleichheit",
+      "label": "wirkt Ausschlüssen entgegen",
+      "kind": "flow"
+    },
+    {
+      "id": "e_schutz_jugend",
+      "from": "schutzauftrag",
+      "to": "junge_menschen",
+      "label": "schützt Rechte und Wohlergehen",
+      "kind": "authority"
+    },
+    {
+      "id": "e_schutz_freiraum",
+      "from": "schutzauftrag",
+      "to": "freiraeume",
+      "label": "sichert und begrenzt",
+      "kind": "association"
+    },
+    {
+      "id": "e_schutz_selbstbestimmung",
+      "from": "schutzauftrag",
+      "to": "selbstbestimmung",
+      "label": "kann Eingriffe erfordern",
+      "kind": "risk"
+    },
+    {
+      "id": "e_schutz_vertrauen",
+      "from": "schutzauftrag",
+      "to": "vertrauen",
+      "label": "kann stärken oder gefährden",
+      "kind": "association"
+    },
+    {
+      "id": "e_macht_partizipation",
+      "from": "machtasymmetrie",
+      "to": "partizipation",
+      "label": "kann zur Scheinbeteiligung führen",
+      "kind": "risk"
+    },
+    {
+      "id": "e_macht_selbstbestimmung",
+      "from": "machtasymmetrie",
+      "to": "selbstbestimmung",
+      "label": "ermöglicht oder beschränkt",
+      "kind": "association"
+    },
+    {
+      "id": "e_erwartungen_ressourcen",
+      "from": "institutionelle_erwartungen",
+      "to": "ressourcen",
+      "label": "beeinflussen Vergabe",
+      "kind": "authority"
+    },
+    {
+      "id": "e_erwartungen_funktionalisierung",
+      "from": "institutionelle_erwartungen",
+      "to": "funktionalisierung",
+      "label": "können begünstigen",
+      "kind": "risk"
+    },
+    {
+      "id": "e_funktionalisierung_freiwilligkeit",
+      "from": "funktionalisierung",
+      "to": "freiwilligkeit",
+      "label": "untergräbt",
+      "kind": "risk"
+    },
+    {
+      "id": "e_funktionalisierung_emanzipation",
+      "from": "funktionalisierung",
+      "to": "emanzipation",
+      "label": "widerspricht",
+      "kind": "risk"
+    },
+    {
+      "id": "e_reflexion_macht",
+      "from": "professionelle_reflexion",
+      "to": "machtasymmetrie",
+      "label": "macht sichtbar und überprüfbar",
+      "kind": "feedback"
+    },
+    {
+      "id": "e_reflexion_schutz",
+      "from": "professionelle_reflexion",
+      "to": "schutzauftrag",
+      "label": "prüft Verhältnismäßigkeit",
+      "kind": "feedback"
+    },
+    {
+      "id": "e_reflexion_funktionalisierung",
+      "from": "professionelle_reflexion",
+      "to": "funktionalisierung",
+      "label": "erkennt und hinterfragt",
+      "kind": "feedback"
+    },
+    {
+      "id": "e_reflexion_praxis",
+      "from": "professionelle_reflexion",
+      "to": "beziehungsarbeit",
+      "label": "korrigiert und entwickelt weiter",
+      "kind": "feedback"
+    }
+  ],
+  "requirements": {},
+  "requested_formats": []
+}

@@ -4278,8 +4278,6 @@ def _render_node(
         f"<title>{_xml_escape(str(node['label']))}</title>",
         f'<rect x="{x}" y="{y}" width="{node_width}" height="{_NODE_HEIGHT}" '
         f'rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
-        f'<path d="M {x + 5} {y + 18} V {y + _NODE_HEIGHT - 18}" stroke="{stroke}" '
-        'stroke-width="3" stroke-linecap="round"/>',
         _badge(kind, x, y, stroke),
     ]
     lines.extend(
@@ -8287,20 +8285,13 @@ def render_native_diagram(
 
     group_separator_y = 50 if intent == "knowledge_map" else 44
     for region_index, (group_id, label, x, y, region_width, region_height) in enumerate(regions):
-        if (
-            intent == "knowledge_map"
-            and _knowledge_map_compact_layout(len(model["nodes"]), model["edges"])
-            and group_id is None and label == "Leitbegriff"
-        ):
-            # A placement column does not create a fifth thematic group.
+        # A placement region for ungrouped nodes is an internal routing aid,
+        # not a thematic group in the author's representation.
+        if group_id is None:
             continue
         identity = (
-            ' data-renderer-region="ungrouped"'
-            if group_id is None
-            else (
-                f' id="native-group-{_xml_escape(group_id)}" data-source-kind="group" '
-                f'data-source-id="{_xml_escape(group_id)}"'
-            )
+            f' id="native-group-{_xml_escape(group_id)}" data-source-kind="group" '
+            f'data-source-id="{_xml_escape(group_id)}"'
         )
         lines.extend(
             (
