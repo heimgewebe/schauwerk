@@ -2191,6 +2191,7 @@ function refreshProcessLocalSelfLoops() {
 // silently move labels off their own route or publish a partial replan.
 function refreshAdaptiveRoutes() {
   const frame = svg.viewBox.baseVal;
+  const headerBottom = Number(svg.dataset.adaptiveHeaderBottom || 112);
   const cards = [...nodes.keys()].map(id => {
     const b = liveBounds(id);
     return b && {id, type: "text", x: b.x, y: b.y, width: b.width, height: b.height};
@@ -2206,8 +2207,13 @@ function refreshAdaptiveRoutes() {
   }]));
   const headers = [...svg.querySelectorAll('[data-source-kind="group"] > rect')].map((r,i) => ({
     id: "header:" + i, type: "text", x: Number(r.getAttribute("x")),
-    y: Number(r.getAttribute("y")), width: Number(r.getAttribute("width")), height: 44,
+    y: Number(r.getAttribute("y")), width: Number(r.getAttribute("width")),
+    height: Number(r.parentNode.dataset.adaptiveHeaderHeight || 44),
   }));
+  if (headerBottom > 112) headers.push({
+    id: "header:root", type: "text", x:frame.x, y:frame.y,
+    width:frame.width, height:headerBottom,
+  });
   const overlap = (a,b,pad=0) => a.x < b.x+b.width+pad && a.x+a.width+pad > b.x &&
     a.y < b.y+b.height+pad && a.y+a.height+pad > b.y;
   const moved = new Set(cards.filter(card => {
@@ -2216,7 +2222,7 @@ function refreshAdaptiveRoutes() {
   }).map(card => card.id));
   const blockers = [...cards, ...labels.values(), ...headers];
   if (moved.size && cards.some(card => moved.has(card.id) &&
-      (card.x < frame.x || card.y < frame.y+112 ||
+      (card.x < frame.x || card.y < frame.y+headerBottom ||
        card.x+card.width > frame.x+frame.width || card.y+card.height > frame.y+frame.height ||
        blockers.some(other => other.id !== card.id && overlap(card,other,12))))) return false;
   const planned = new Map(), prior = [];
@@ -2247,7 +2253,7 @@ function refreshAdaptiveRoutes() {
       });
       if (!second?.collisionFree) return false;
       routePoints = [...first.points,...second.points];
-      if (routePoints.some(([x,y])=>x<frame.x||y<frame.y||
+      if (routePoints.some(([x,y])=>x<frame.x||y<frame.y+headerBottom||
           x>frame.x+frame.width||y>frame.y+frame.height)) return false;
       path = first.path + " L " + second.points[0].map(n=>n.toFixed(1)).join(" ") +
         " " + second.path.trim().split(/\s+/).slice(3).join(" ");

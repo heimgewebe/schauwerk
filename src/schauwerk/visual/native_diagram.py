@@ -4504,9 +4504,47 @@ def render_adaptive_knowledge_map(
     groups = []
     x = 48
     gap, row_gap = 280, 144
-    for group_id, label, members in columns:
-        col_width = max([plans[n["id"]].width for n in members] + [160]) + 36
-        y = 196
+    def heading_lines(value: str, *, size: int, available: float) -> list[str]:
+        # Use the same conservative word measurement as card planning.
+        result = _whole_word_lines(value, size=size, max_width=available)
+        if any(max(_estimated_wrap_width(line, size=size),
+                   _estimated_text_width(line, size=size)) > available for line in result):
+            # A second pass accounts for conservative font metrics without
+            # breaking tokens or silently ellipsizing the heading.
+            result = []
+            current = ""
+            for word in value.split():
+                candidate = f"{current} {word}" if current else word
+                if current and max(_estimated_wrap_width(candidate, size=size),
+                                   _estimated_text_width(candidate, size=size)) > available:
+                    result.append(current)
+                    current = word
+                else:
+                    current = candidate
+            if current:
+                result.append(current)
+        if any(max(_estimated_wrap_width(line, size=size),
+                   _estimated_text_width(line, size=size)) > available for line in result):
+            raise AdaptivePreviewUnavailable("adaptive preview: heading exceeds text budget")
+        return result
+
+    column_widths = [
+        max([plans[n["id"]].width for n in members] + [160]) + 36
+        for _, _, members in columns
+    ]
+    width = max(600, 96 + sum(column_widths) + gap * (len(columns) - 1))
+    title_lines = heading_lines(model["title"], size=28, available=width-96)
+    purpose_lines = heading_lines(model["purpose"], size=15, available=width-96)
+    purpose_y = 82 + 32 * (len(title_lines)-1)
+    header_bottom = max(112, purpose_y + 19 * (len(purpose_lines)-1) + 30)
+    group_top = header_bottom + 28
+    group_headers = {}
+    for (group_id, label, members), col_width in zip(columns, column_widths):
+        caption_lines = heading_lines(label, size=16, available=col_width-36)
+        header_height = 44 + 19 * max(0, len(caption_lines)-1)
+        if group_id is not None:
+            group_headers[group_id] = (caption_lines, header_height)
+        y = group_top + header_height + 12
         for n in members:
             card = plans[n["id"]]
             nodes.append({
@@ -4516,16 +4554,26 @@ def render_adaptive_knowledge_map(
             })
             y += card.height + row_gap
         if group_id is not None:
-            groups.append((group_id, label, x, 140, col_width, max(72, y-row_gap-140+28)))
+            groups.append((
+                group_id, label, x, group_top, col_width,
+                max(header_height+28, y-row_gap-group_top+28),
+            ))
         x += col_width + gap
-    width = max(600, x - gap + 48)
-    height = max(n["y"] + n["height"] for n in nodes) + 48
+    height = max(
+        [n["y"] + n["height"] for n in nodes]
+        + [gy + gh - 28 for _, _, _, gy, _, gh in groups]
+    ) + 48
     lookup = {n["id"]: n for n in nodes}
     obstacles = nodes + [
         {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
-         "width": gw, "height": 44}
-        for i, (_, _, gx, gy, gw, _) in enumerate(groups)
+         "width": gw, "height": group_headers[gid][1]}
+        for i, (gid, _, gx, gy, gw, _) in enumerate(groups)
     ]
+    if header_bottom > 112:
+        obstacles.append({
+            "id": "header:root", "type": "text", "x": 0, "y": 0,
+            "width": width, "height": header_bottom,
+        })
 
     def box(node):
         return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
@@ -4580,7 +4628,7 @@ def render_adaptive_knowledge_map(
             check_budget()
             for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
                 rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
-                if (rect[0] < 16 or rect[1] < 112 or rect[0]+label_width > width-16
+                if (rect[0] < 16 or rect[1] < header_bottom or rect[0]+label_width > width-16
                         or rect[1]+label_height > height-16):
                     continue
                 cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
@@ -4629,6 +4677,9 @@ def render_adaptive_knowledge_map(
                 )
                 if second is None:
                     continue
+                if any(px < 0 or py < header_bottom or px > width or py > height
+                       for px, py in (*first.points, *second.points)):
+                    continue
                 routes[eid] = (first, second, rect, label_lines)
                 obstacles.append(label)
                 prior.extend((first_trace, {
@@ -4649,26 +4700,27 @@ def render_adaptive_knowledge_map(
         f'width="{width}" height="{height}" role="img" aria-labelledby="native-diagram-title" '
         f'data-renderer="schauwerk-native-diagram-v1" data-layout="adaptive-preview" '
         f'data-visual-grammar="{_xml_escape(GRAMMAR_SCHEMA_VERSION)}" data-intent="knowledge_map" '
+        f'data-adaptive-header-bottom="{header_bottom}" '
         f'data-input-digest="{_xml_escape(str(model["input_digest"]))}">',
         f'<title id="native-diagram-title">{_xml_escape(model["title"])}</title>',
         f'<desc>{_xml_escape(model["purpose"])}</desc>',
         f'<rect width="{width}" height="{height}" fill="#f8fafc"/>',
     ]
     lines.extend(_marker_definitions())
-    lines.extend(_svg_text_lines([model["title"]], x=48, y=52, line_height=32,
+    lines.extend(_svg_text_lines(title_lines, x=48, y=52, line_height=32,
                                  size=28, weight=750, color="#172033"))
-    lines.extend(_svg_text_lines(_whole_word_lines(model["purpose"], size=15,
-                                 max_width=width-96), x=48, y=82, line_height=19,
+    lines.extend(_svg_text_lines(purpose_lines, x=48, y=purpose_y, line_height=19,
                                  size=15, weight=400, color="#52606d"))
     for gid, caption, gx, gy, gw, gh in groups:
         lines.extend((
             f'<g id="native-group-{_xml_escape(gid)}" data-source-kind="group" '
-            f'data-source-id="{_xml_escape(gid)}">',
+            f'data-source-id="{_xml_escape(gid)}" '
+            f'data-adaptive-header-height="{group_headers[gid][1]}">',
             f'<title>{_xml_escape(caption)}</title>',
             f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" rx="14" '
             'fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>',
         ))
-        lines.extend(_svg_text_lines([caption], x=gx+18, y=gy+28, size=16,
+        lines.extend(_svg_text_lines(group_headers[gid][0], x=gx+18, y=gy+28, size=16,
                                      line_height=19, weight=600, color="#52606d"))
         lines.append("</g>")
     # Use the same shared cutout contract as the interactive knowledge map.

@@ -189,3 +189,96 @@ def test_adaptive_fallback_status_is_visible_in_browser(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+
+def test_adaptive_headers_fit_in_browser(tmp_path: Path) -> None:
+    from copy import deepcopy
+
+    from schauwerk.visual.native_diagram import render_adaptive_knowledge_map
+
+    chrome = _chrome()
+    if chrome is None:
+        _skip_or_fail_browser("Chrome required for adaptive header geometry")
+        raise AssertionError("unreachable")
+    source = json.loads(
+        (ROOT / "docs/operators/fixtures/golden/system-landscape-v1.json").read_text()
+    )
+    title = (
+        "Eine umfangreiche Überschrift über die Beziehungen zwischen "
+        "den beteiligten Systemen und ihren Zuständigkeiten"
+    )
+    purpose = (
+        "Die fachliche Beschreibung erläutert Beziehungen, Verantwortung "
+        "und wichtige Widersprüche. " * 5
+    )
+    grouped = deepcopy(source)
+    grouped["title"] = title + " sowie die organisatorische Verantwortung"
+    grouped["purpose"] = purpose
+    grouped["groups"][0]["label"] = (
+        "Eine ausführliche Bezeichnung für den kanonischen Zuständigkeitsbereich"
+    )
+    small = deepcopy(source)
+    small.update(title=title, purpose=purpose, groups=[], nodes=[
+        {"id": "a", "label": "Übergreifende 🧑‍🔬 Forschung", "kind": "concept"},
+    ], edges=[
+        {"id": "loop", "from": "a", "to": "a", "label": "verstärkt sich selbst",
+         "kind": "feedback"},
+    ])
+    empty_group = deepcopy(source)
+    empty_group["groups"].append({"id": "empty", "label": "Unbesetzter Bereich"})
+    cases = {"grouped": grouped, "small": small, "empty-group": empty_group}
+    pages = []
+    for name, value in cases.items():
+        svg = render_adaptive_knowledge_map(value)
+        pages.append(f'<section id="{name}">{svg}</section>')
+    probe = r"""
+const issues=[];
+for(const section of document.querySelectorAll("section")){
+  const svg=section.querySelector("svg"),vb=svg.viewBox.baseVal;
+  const headerBottom=Number(svg.dataset.adaptiveHeaderBottom);
+  const inside=(q,b)=>q.x>=b.x-.1&&q.y>=b.y-.1&&
+    q.x+q.width<=b.x+b.width+.1&&q.y+q.height<=b.y+b.height+.1;
+  for(const t of svg.querySelectorAll("text")){
+    const g=t.closest("[data-source-kind]");
+    const r=g?.querySelector(":scope > rect");
+    const b=r?r.getBBox():{x:0,y:0,width:vb.width,height:headerBottom};
+    const q=t.getBBox();
+    if(!inside(q,b))issues.push([section.id,g?.dataset.sourceId||"header",t.textContent]);
+    if(g?.dataset.sourceKind==="group"&&
+       q.y+q.height>b.y+Number(g.dataset.adaptiveHeaderHeight))
+      issues.push([section.id,"caption outside header"]);
+  }
+  for(const g of svg.querySelectorAll('[data-source-kind="node"]')){
+    const b=g.querySelector(":scope > rect").getBBox();
+    if(b.y<headerBottom)issues.push([section.id,"node in heading"]);
+    const frame=[...svg.querySelectorAll('[data-source-kind="group"]')].find(group=>{
+      const r=group.querySelector(":scope > rect").getBBox();
+      return b.x>=r.x&&b.x+b.width<=r.x+r.width&&b.y>=r.y&&b.y+b.height<=r.y+r.height;
+    });
+    if(frame){
+      const r=frame.querySelector(":scope > rect").getBBox();
+      if(b.y<r.y+Number(frame.dataset.adaptiveHeaderHeight))
+        issues.push([section.id,"node in group heading"]);
+    }
+  }
+  for(const p of svg.querySelectorAll('[data-source-kind="edge"] > path')){
+    const b=p.getBBox();
+    if(b.x<0||b.y<headerBottom||b.x+b.width>vb.width||b.y+b.height>vb.height)
+      issues.push([section.id,p.parentNode.dataset.sourceId,"path outside content"]);
+  }
+}
+document.documentElement.dataset.headerProbe=issues.length?"fail":"pass";
+document.documentElement.dataset.headerIssues=JSON.stringify(issues);
+"""
+    page = tmp_path / "header-cases.html"
+    page.write_text("<html><body>"+"".join(pages)+"<script>"+probe+"</script></body></html>")
+    proc = subprocess.run(
+        [chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--disable-background-networking",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=90,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    issues = re.search(r'data-header-issues="([^"]*)"', proc.stdout)
+    assert 'data-header-probe="pass"' in proc.stdout, issues[1] if issues else proc.stderr
