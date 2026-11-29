@@ -328,6 +328,48 @@ def _bounded_wrapped(
     return refined
 
 
+def _whole_word_lines(value: str, *, size: int, max_width: float) -> list[str]:
+    """Pack words by measured width, never invent a break inside a token.
+
+    An overwide word is returned intact so a caller can distinguish an
+    infeasible text plan from a successful wrap.
+    """
+    lines: list[str] = []
+    current = ""
+    for word in value.split():
+        candidate = f"{current} {word}" if current else word
+        if current and _estimated_wrap_width(candidate, size=size) > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _word_lines_fit(
+    lines: Sequence[str], *, size: int, max_width: float, limit: int,
+) -> bool:
+    return len(lines) <= limit and all(
+        _estimated_wrap_width(line, size=size) <= max_width for line in lines
+    )
+
+
+def _word_safe_fallback(
+    lines: Sequence[str], *, size: int, max_width: float, limit: int,
+) -> list[str]:
+    """Keep the legacy fixed-card overflow guard without fictitious word breaks."""
+    fitted = [
+        line if _estimated_wrap_width(line, size=size) <= max_width
+        else _ellipsize_to_width(line, size=size, max_width=max_width)
+        for line in lines[:limit]
+    ]
+    if len(lines) > limit and fitted and not fitted[-1].endswith("…"):
+        fitted[-1] = _ellipsize_to_width(fitted[-1], size=size, max_width=max_width)
+    return fitted
+
+
 def _rebalance_single_word_lines(
     lines: Sequence[str], *, size: int, max_width: float
 ) -> list[str]:
@@ -1187,6 +1229,32 @@ def _edge_label_metrics(
             max_width=width - 2 * clip_padding,
         )
     )
+    if intent == "knowledge_map" and " ".join(lines) != " ".join(str(edge["label"]).split()):
+        # Reuse the canonical label box. Try complete, whole-word text
+        # before letting the fixed corridor force an explicit ellipsis.
+        label_value = str(edge["label"])
+        inner_width = width - 2 * clip_padding
+        fitted = None
+        for line_limit in (2, 3):
+            for font_size in range(size, 11, -1):
+                candidate = _whole_word_lines(
+                    label_value, size=font_size, max_width=inner_width,
+                )
+                if _word_lines_fit(
+                    candidate, size=font_size, max_width=inner_width, limit=line_limit,
+                ):
+                    fitted = (font_size, tuple(candidate))
+                    break
+            if fitted is not None:
+                break
+        if fitted is not None:
+            size, lines = fitted
+            line_height = max(14, size + 2)
+        else:
+            lines = tuple(_word_safe_fallback(
+                _whole_word_lines(label_value, size=size, max_width=inner_width),
+                size=size, max_width=inner_width, limit=2,
+            ))
     base_height = (
         _NARRATIVE_LABEL_BASE_HEIGHT
         if intent == "narrative"
@@ -4125,46 +4193,72 @@ def _render_node(
                 max_width=node_width - 36,
             )
     if intent == "knowledge_map":
-        # Prefer complete readable text over the original fixed-line ellipsis.
-        # Keep the existing card and route geometry unchanged.
+        # Try complete title + summary plans together. A slightly smaller
+        # title can free a line for its description, but a long word must
+        # never be mistaken for a successfully wrapped title.
         label_value = str(node["label"])
         summary_value = str(node["summary"])
         available_width = node_width - 36
-        for font_size in range(22, 15, -1):
-            full_lines = _bounded_wrapped(
-                label_value, width=max(1, len(label_value)),
-                limit=max(1, len(label_value)), size=font_size,
-                max_width=available_width,
+        chosen = None
+        fallback = None
+        for title_font in range(22, 14, -1):
+            title_height = max(18, title_font + 1)
+            title_lines = _whole_word_lines(
+                label_value, size=title_font, max_width=available_width,
             )
-            if len(full_lines) <= 3:
-                label_size = font_size
-                label_line_height = max(18, font_size + 1)
-                label_lines = full_lines
+            if not _word_lines_fit(
+                title_lines, size=title_font, max_width=available_width, limit=3,
+            ):
+                continue
+            description_y = y + 57 + len(title_lines) * title_height
+            for body_font in range(17, 12, -1):
+                fits = max(1, int((y + _NODE_HEIGHT - 6 - description_y) // body_font) + 1)
+                body_lines = _whole_word_lines(
+                    summary_value, size=body_font, max_width=available_width,
+                )
+                if _word_lines_fit(
+                    body_lines, size=body_font, max_width=available_width, limit=fits,
+                ):
+                    chosen = (
+                        title_font, title_height, title_lines, description_y,
+                        body_font, body_lines,
+                    )
+                    break
+                if body_font == 13 and fallback is None:
+                    fallback = (
+                        title_font, title_height, title_lines, description_y, body_font,
+                        _word_safe_fallback(
+                            body_lines, size=body_font, max_width=available_width,
+                            limit=fits,
+                        ),
+                    )
+            if chosen is not None:
                 break
-        else:
-            label_size, label_line_height = 16, 18
-            label_lines = _bounded_wrapped(
-                label_value, width=max(1, len(label_value)),
-                limit=3, size=label_size, max_width=available_width,
+        if chosen is None:
+            chosen = fallback
+        if chosen is None:
+            # Very long input can still exceed the fixed geometry. This is
+            # explicit truncation, not a fabricated break inside a word.
+            title_font, title_height, body_font = 15, 18, 13
+            title_lines = _word_safe_fallback(
+                _whole_word_lines(label_value, size=title_font, max_width=available_width),
+                size=title_font, max_width=available_width, limit=3,
             )
-        summary_y = y + 57 + len(label_lines) * label_line_height
-        for font_size in range(17, 12, -1):
-            fits = max(1, int((y + _NODE_HEIGHT - 6 - summary_y) // font_size) + 1)
-            full_lines = _bounded_wrapped(
-                summary_value, width=max(1, len(summary_value)),
-                limit=max(1, len(summary_value)), size=font_size,
-                max_width=available_width,
+            description_y = y + 57 + len(title_lines) * title_height
+            fits = max(1, int((y + _NODE_HEIGHT - 6 - description_y) // body_font) + 1)
+            body_lines = _word_safe_fallback(
+                _whole_word_lines(summary_value, size=body_font, max_width=available_width),
+                size=body_font, max_width=available_width, limit=fits,
             )
-            if len(full_lines) <= fits:
-                summary_size = summary_line_height = font_size
-                summary_lines = full_lines
-                break
-        else:
-            summary_size = summary_line_height = 13
-            summary_lines = _bounded_wrapped(
-                summary_value, width=max(1, len(summary_value)),
-                limit=fits, size=summary_size, max_width=available_width,
+            chosen = (
+                title_font, title_height, title_lines, description_y,
+                body_font, body_lines,
             )
+        (
+            label_size, label_line_height, label_lines, summary_y,
+            summary_size, summary_lines,
+        ) = chosen
+        summary_line_height = summary_size
     source_id_xml = _xml_escape(source_id)
     kind_xml = _xml_escape(kind)
     clip_id = f"native-clip-node-{source_id}"

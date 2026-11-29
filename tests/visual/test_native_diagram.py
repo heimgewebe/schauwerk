@@ -470,6 +470,63 @@ def test_narrative_feedback_loop_hugs_content_and_labels_the_return_near_target(
     assert not any(_boxes_overlap(label_box, box) for box in nodes.values())
 
 
+def test_knowledge_map_preserves_complete_compound_words_and_summaries() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = []
+    raw["nodes"] = [
+        {
+            "id": "language",
+            "label": "Lebensweltorientierung",
+            "kind": "concept",
+            "summary": (
+                "Zugang zu gesellschaftlichen Ressourcen, Beziehungen und Gestaltungsmöglichkeiten."
+            ),
+        },
+        {
+            "id": "expectations",
+            "label": "Institutionelle Erwartungen",
+            "kind": "concept",
+            "summary": (
+                "Politische, administrative und gesellschaftliche Anforderungen an Prävention, "
+                "Integration, Ordnung und messbare Ergebnisse."
+            ),
+        },
+    ]
+    raw["edges"] = []
+    root = _parse(render_native_diagram(raw))
+    source = {node["id"]: node for node in raw["nodes"]}
+    for node in root.iter():
+        if node.get("data-source-kind") != "node":
+            continue
+        model = source[node.get("data-source-id")]
+        texts = node.findall(f"{{{SVG_NAMESPACE}}}text")
+        label = " ".join(span.text or "" for span in texts[1])
+        summary = " ".join(span.text or "" for span in texts[2])
+        assert label == model["label"]
+        assert summary == model["summary"]
+
+def test_knowledge_map_relation_labels_prefer_complete_words() -> None:
+    raw = _load("system-landscape-v1.json")
+    raw["groups"] = []
+    raw["nodes"] = [
+        {"id": "from_node", "label": "Ausgangspunkt", "kind": "concept"},
+        {"id": "to_node", "label": "Ziel", "kind": "concept"},
+    ]
+    raw["edges"] = [{
+        "id": "relation",
+        "from": "from_node",
+        "to": "to_node",
+        "label": "ermöglicht tatsächlichen Zugang",
+        "kind": "flow",
+    }]
+    root = _parse(render_native_diagram(raw))
+    edge = next(element for element in root.iter() if element.get("data-source-id") == "relation")
+    rendered = " ".join(
+        span.text or "" for text in edge.findall(f"{{{SVG_NAMESPACE}}}text") for span in text
+    )
+    assert rendered == raw["edges"][0]["label"]
+
+
 def test_narrow_knowledge_map_labels_remain_complete_without_ellipsis() -> None:
     raw = _load("system-landscape-v1.json")
     root = _parse(render_native_diagram(raw))
