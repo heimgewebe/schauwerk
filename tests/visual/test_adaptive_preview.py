@@ -256,7 +256,20 @@ def test_adaptive_headers_fit_in_browser(tmp_path: Path) -> None:
     ])
     empty_group = deepcopy(source)
     empty_group["groups"].append({"id": "empty", "label": "Unbesetzter Bereich"})
-    cases = {"grouped": grouped, "small": small, "empty-group": empty_group}
+    # Emoji fallback glyphs may be wider than one em. This reproduces a
+    # real Chromium edge-label overflow that escaped the Latin text fixtures.
+    symbol_edge = deepcopy(small)
+    symbol_edge.update(nodes=[
+        {"id": "a", "label": "Ausgangspunkt", "kind": "concept"},
+        {"id": "b", "label": "Folge", "kind": "concept"},
+    ], edges=[
+        {"id": "e", "from": "a", "to": "b", "label": "⚡" * 10 + " " + "⚡" * 5,
+         "kind": "association"},
+    ])
+    cases = {
+        "grouped": grouped, "small": small, "empty-group": empty_group,
+        "symbol-edge": symbol_edge,
+    }
     pages = []
     for name, value in cases.items():
         svg = render_adaptive_knowledge_map(value)
