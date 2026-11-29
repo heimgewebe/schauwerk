@@ -1369,7 +1369,7 @@ def test_adaptive_hosted_workspace_export_and_reload(tmp_path: Path) -> None:
     output = tmp_path / "editor"
     build_standalone_editor(output)
     root = Path(__file__).resolve().parents[2]
-    raw = json.loads((root / "tests/fixtures/okja-knowledge-map-v1.json").read_text())
+    raw = json.loads((root / "docs/operators/fixtures/golden/system-landscape-v1.json").read_text())
     probe = r"""
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 async function waitFor(fn,message) {
@@ -1394,8 +1394,8 @@ try {
       "adaptive hosted frame not ready");
   const d=frame.contentDocument,w=frame.contentWindow;
   const svg=d.querySelector("#nativeDiagram");
-  const node=svg.querySelector('[data-source-id="okja"][data-source-kind="node"]');
-  const edge=svg.querySelector('[data-source-id="e_okja_jugend"][data-source-kind="edge"]');
+  const node=svg.querySelector('[data-source-id="world"][data-source-kind="node"]');
+  const edge=svg.querySelector('[data-source-id="land01"][data-source-kind="edge"]');
   const path=edge.querySelector(":scope > path");
   if(phase!=="reload") {
     const base=path.getAttribute("d");
@@ -1438,9 +1438,9 @@ try {
   const out=new DOMParser().parseFromString(payload,"image/svg+xml");
   if(out.querySelector("parsererror") || out.documentElement.dataset.layout!=="adaptive-preview")
     throw Error("download is not adaptive SVG");
-  if(out.querySelector('[data-source-id="okja"]').getAttribute("transform")!==node.getAttribute("transform"))
+  if(out.querySelector('[data-source-id="world"]').getAttribute("transform")!==node.getAttribute("transform"))
     throw Error("download lost position");
-  if(out.querySelector('[data-source-id="e_okja_jugend"] > path').getAttribute("d")!==path.getAttribute("d"))
+  if(out.querySelector('[data-source-id="land01"] > path').getAttribute("d")!==path.getAttribute("d"))
     throw Error("download lost route");
   if(out.querySelector("path.native-edge-hit"))throw Error("download retains viewer-only hit path");
   if(phase!=="reload") {
