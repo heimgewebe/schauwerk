@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 
 from schauwerk.visual import representation
 from schauwerk.visual.representation import validate_representation_input
@@ -25,8 +24,6 @@ def test_ai_handoff_guide_is_copyable_and_tool_agnostic(tmp_path) -> None:
     assert "schauwerk-representation-input.v1" in AI_HANDOFF_PROMPT
     assert '"intent": "knowledge_map"' in AI_HANDOFF_PROMPT
     assert '"groups": []' in AI_HANDOFF_PROMPT
-    assert "Gruppen sind optional" in AI_HANDOFF_PROMPT
-    assert "Ein zentraler Leitbegriff darf ohne group stehen." in AI_HANDOFF_PROMPT
     assert '"group": "gruppe"' not in AI_HANDOFF_PROMPT
     assert "Knotenarten:" in AI_HANDOFF_PROMPT
     assert "Kantenarten:" in AI_HANDOFF_PROMPT
@@ -34,11 +31,11 @@ def test_ai_handoff_guide_is_copyable_and_tool_agnostic(tmp_path) -> None:
     assert "Auftrag:\n[Hier den Inhalt einfügen]" in AI_HANDOFF_PROMPT
     assert "kanonischen Schauwerk-Repräsentationsformat" not in AI_HANDOFF_PROMPT
     assert "JSON-Canvas" not in AI_HANDOFF_PROMPT
-    assert len(AI_HANDOFF_PROMPT) < 3600
-    assert "summary nur für zusätzlichen Erklärungswert" in AI_HANDOFF_PROMPT
-    assert "Maximiere Erkenntnisgewinn statt Vollständigkeit" in AI_HANDOFF_PROMPT
-    assert "Keine künstlichen Restgruppen" in AI_HANDOFF_PROMPT
-    assert "manuellen Zeilenumbrüche" in AI_HANDOFF_PROMPT
+    guidance = AI_HANDOFF_PROMPT.split("JSON-Struktur:", 1)[0]
+    assert "Gestalte die inhaltliche Struktur frei." in guidance
+    assert "group" not in guidance.casefold()
+    assert "gruppen" not in AI_HANDOFF_PROMPT.casefold()
+    assert len(AI_HANDOFF_PROMPT) < 1700
 
     example = AI_HANDOFF_PROMPT.split("```json\n", 1)[1].split("\n```", 1)[0]
     validated = validate_representation_input(json.loads(example))
@@ -56,11 +53,8 @@ def test_ai_handoff_guide_is_copyable_and_tool_agnostic(tmp_path) -> None:
 
 
 def test_ai_handoff_prompt_matches_representation_vocabulary() -> None:
-    intent_line = next(
-        line for line in AI_HANDOFF_PROMPT.splitlines() if line.startswith("Wähle intent")
-    )
-    assert set(re.findall(r"([a-z_]+) \(", intent_line)) == representation._SUPPORTED_INTENTS
     for label, expected in (
+        ("Intents: ", representation._SUPPORTED_INTENTS),
         ("Knotenarten: ", representation._SUPPORTED_NODE_KINDS),
         ("Kantenarten: ", representation._SUPPORTED_EDGE_KINDS),
     ):
