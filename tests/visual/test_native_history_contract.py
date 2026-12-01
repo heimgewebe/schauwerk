@@ -276,6 +276,47 @@ try {
     document.querySelector("#openPasteButton").click();
     await wait(() => isReady() && canonical(model().source) === canonical(value), label);
   };
+  // Cross the quality threshold in the actual served editor and back via
+  // history. A static SVG-only test cannot prove a fresh viewer tier.
+  const boundary = {
+    schauwerk: {edgeRouting: "smart"},
+    nodes: Array.from({length: 128}, (_, i) => ({
+      id: "b" + i, type: "text", text: "Grenze " + i,
+      x: (i % 16) * 300, y: Math.floor(i / 16) * 180,
+      width: 240, height: 130,
+    })),
+    edges: [],
+  };
+  const quality = () => frameDoc()?.querySelector("#nativeDiagram")?.dataset.canvasQuality;
+  const routing = () => frameDoc()?.querySelector("#smartRouting");
+  const regularSmart = () => isReady() && !quality() &&
+    routing()?.disabled === false && routing()?.getAttribute("aria-pressed") === "true";
+  const basicSmart = () => isReady() && quality() === "basic" &&
+    routing()?.disabled === true &&
+    routing()?.textContent === "Kantenführung: vereinfacht" &&
+    routing()?.getAttribute("aria-label")?.includes("Kantenführung: vereinfacht") &&
+    routing()?.getAttribute("aria-label")?.includes(
+      "Gespeicherte intelligente Kantenführung: Ein") &&
+    !routing()?.hasAttribute("aria-pressed");
+  await openCanvas(boundary, "Threshold boundary import");
+  await wait(regularSmart, "128 nodes must retain smart routing");
+  frameDoc().querySelector("#addNode").click();
+  await wait(() => basicSmart() && model().nodes?.length === 129 && !undo.disabled &&
+    saved()?.nodes?.length === 129, "129th node must rebuild into basic quality");
+  const beforeDisabledClick = canonical(model().source);
+  routing().click();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  if (canonical(model().source) !== beforeDisabledClick ||
+      canonical(saved()) !== beforeDisabledClick ||
+      model().source.schauwerk.edgeRouting !== "smart")
+    throw new Error("disabled quality status changed persisted routing preference");
+  undo.click();
+  await wait(() => regularSmart() && canonical(model().source) === canonical(boundary) &&
+    canonical(saved()) === canonical(boundary) && !redo.disabled,
+    "Undo across threshold must restore smart routing");
+  redo.click();
+  await wait(() => basicSmart() && canonical(model().source) === beforeDisabledClick &&
+    canonical(saved()) === beforeDisabledClick, "Redo across threshold must restore basic quality");
   await openCanvas(large, "Large Canvas import lost content or failed");
   if (frameDoc().querySelector("#nativeDiagram")?.dataset.canvasQuality !== "basic" ||
       frameDoc().querySelector("#smartRouting")?.textContent !== "Kantenführung: vereinfacht")

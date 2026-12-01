@@ -3011,17 +3011,24 @@ function updateRoutingControl() {
   if (!(smartRoutingButton instanceof HTMLButtonElement)) return;
   smartRoutingButton.hidden = !documentEditorHosted;
   const active = requestedRoutingMode() === "smart";
-  smartRoutingButton.disabled = observationMode;
-  smartRoutingButton.setAttribute("aria-pressed", String(active));
-  smartRoutingButton.setAttribute("aria-label",
-    active ? "Intelligente Kantenführung ausschalten" : "Intelligente Kantenführung einschalten");
-  smartRoutingButton.textContent = basicCanvasQuality
-    ? "Kantenführung: vereinfacht"
-    : "Intelligente Kantenführung: " + (active ? "Ein" : "Aus");
-  smartRoutingButton.title = basicCanvasQuality
-    ? "Großes Dokument · vereinfachte Darstellung; alle Elemente bleiben editierbar. " +
-      "Gespeicherte intelligente Kantenführung: " + (active ? "Ein" : "Aus")
-    : "";
+  smartRoutingButton.disabled = observationMode || basicCanvasQuality;
+  if (basicCanvasQuality) {
+    // This is a quality status, not an effective toggle. Keep the requested
+    // mode unchanged until the document returns to the regular tier.
+    smartRoutingButton.removeAttribute("aria-pressed");
+    smartRoutingButton.textContent = "Kantenführung: vereinfacht";
+    smartRoutingButton.title =
+      "Großes Dokument · vereinfachte Darstellung; alle Elemente bleiben editierbar. " +
+      "Gespeicherte intelligente Kantenführung: " + (active ? "Ein" : "Aus");
+    smartRoutingButton.setAttribute("aria-label",
+      smartRoutingButton.textContent + ". " + smartRoutingButton.title);
+  } else {
+    smartRoutingButton.setAttribute("aria-pressed", String(active));
+    smartRoutingButton.setAttribute("aria-label",
+      active ? "Intelligente Kantenführung ausschalten" : "Intelligente Kantenführung einschalten");
+    smartRoutingButton.textContent = "Intelligente Kantenführung: " + (active ? "Ein" : "Aus");
+    smartRoutingButton.title = "";
+  }
 }
 function updateDocumentToolbarState() {
   if (!documentEditorHosted) return;
@@ -4116,7 +4123,7 @@ observationButton?.addEventListener("click", () => {
   setObservationMode(!observationMode);
 });
 smartRoutingButton?.addEventListener("click", () => {
-  if (!documentEditorHosted || observationMode) return;
+  if (!documentEditorHosted || observationMode || basicCanvasQuality) return;
   const next = requestedRoutingMode() === "smart" ? "simple" : "smart";
   const snapshot = documentSnapshot();
   if (!snapshot) return;
