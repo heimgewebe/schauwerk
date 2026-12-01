@@ -4451,26 +4451,66 @@ def _adaptive_text_width(value: str, *, size: int) -> float:
     ) + symbol_allowance
 
 
+def _adaptive_lines(value: str, *, size: int, available: float) -> list[str]:
+    # Use the conservative browser-width estimate for the adaptive layout.
+    result = _whole_word_lines(value, size=size, max_width=available)
+    if any(_adaptive_text_width(line, size=size) > available for line in result):
+        # A second pass accounts for conservative font metrics without
+        # breaking tokens or silently ellipsizing text.
+        result = []
+        current = ""
+        for word in value.split():
+            candidate = f"{current} {word}" if current else word
+            if current and _adaptive_text_width(candidate, size=size) > available:
+                result.append(current)
+                current = word
+            else:
+                current = candidate
+        if current:
+            result.append(current)
+    if any(_adaptive_text_width(line, size=size) > available for line in result):
+        raise AdaptivePreviewUnavailable("adaptive preview: text exceeds width budget")
+    return result
+
+
 def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
     """Plan a complete card at stable type sizes, before allocating space."""
     candidates = []
-    for width in (160, 200, 240, 280, 320, 360, 400, 440):
-        title = tuple(_whole_word_lines(
-            str(node["label"]), size=20, max_width=width - 32,
-        ))
-        summary = tuple(_whole_word_lines(
-            str(node["summary"]), size=16, max_width=width - 32,
-        ))
-        if any(
-            _adaptive_text_width(line, size=size) > width - 32
-            for lines, size in ((title, 20), (summary, 16)) for line in lines
-        ):
-            continue
-        height = max(78, math.ceil((
-            44 + 23 * len(title) + (8 + 19 * len(summary) if summary else 0) + 12
-        ) / 4) * 4)
-        cost = width * height * (1 + .12 * abs(math.log(width / height / 1.6)))
-        candidates.append((cost, width, height, title, summary))
+    # Keep every previously valid card plan unchanged. Only a card rejected
+    # at all supported widths needs the stricter wrapping pass: the ordinary
+    # line planner may fit a line under its estimator but not under the
+    # conservative browser-width estimate used by this preview.
+    for conservative in (False, True):
+        for width in (160, 200, 240, 280, 320, 360, 400, 440):
+            try:
+                if conservative:
+                    title = tuple(_adaptive_lines(
+                        str(node["label"]), size=20, available=width - 32,
+                    ))
+                    summary = tuple(_adaptive_lines(
+                        str(node["summary"]), size=16, available=width - 32,
+                    ))
+                else:
+                    title = tuple(_whole_word_lines(
+                        str(node["label"]), size=20, max_width=width - 32,
+                    ))
+                    summary = tuple(_whole_word_lines(
+                        str(node["summary"]), size=16, max_width=width - 32,
+                    ))
+            except AdaptivePreviewUnavailable:
+                continue
+            if any(
+                _adaptive_text_width(line, size=size) > width - 32
+                for lines, size in ((title, 20), (summary, 16)) for line in lines
+            ):
+                continue
+            height = max(78, math.ceil((
+                44 + 23 * len(title) + (8 + 19 * len(summary) if summary else 0) + 12
+            ) / 4) * 4)
+            cost = width * height * (1 + .12 * abs(math.log(width / height / 1.6)))
+            candidates.append((cost, width, height, title, summary))
+        if candidates:
+            break
     if not candidates:
         raise AdaptivePreviewUnavailable("adaptive preview: text exceeds bounded card plan")
     _, width, height, title, summary = min(candidates)
@@ -4532,40 +4572,20 @@ def render_adaptive_knowledge_map(
     groups = []
     x = 48
     gap, row_gap = 280, 144
-    def adaptive_lines(value: str, *, size: int, available: float) -> list[str]:
-        # Use the same conservative word measurement as card planning.
-        result = _whole_word_lines(value, size=size, max_width=available)
-        if any(_adaptive_text_width(line, size=size) > available for line in result):
-            # A second pass accounts for conservative font metrics without
-            # breaking tokens or silently ellipsizing the heading.
-            result = []
-            current = ""
-            for word in value.split():
-                candidate = f"{current} {word}" if current else word
-                if current and _adaptive_text_width(candidate, size=size) > available:
-                    result.append(current)
-                    current = word
-                else:
-                    current = candidate
-            if current:
-                result.append(current)
-        if any(_adaptive_text_width(line, size=size) > available for line in result):
-            raise AdaptivePreviewUnavailable("adaptive preview: text exceeds width budget")
-        return result
 
     column_widths = [
         max([plans[n["id"]].width for n in members] + [160]) + 36
         for _, _, members in columns
     ]
     width = max(600, 96 + sum(column_widths) + gap * (len(columns) - 1))
-    title_lines = adaptive_lines(model["title"], size=28, available=width-96)
-    purpose_lines = adaptive_lines(model["purpose"], size=15, available=width-96)
+    title_lines = _adaptive_lines(model["title"], size=28, available=width-96)
+    purpose_lines = _adaptive_lines(model["purpose"], size=15, available=width-96)
     purpose_y = 82 + 32 * (len(title_lines)-1)
     header_bottom = max(112, purpose_y + 19 * (len(purpose_lines)-1) + 30)
     group_top = header_bottom + 28
     group_headers = {}
     for (group_id, label, members), col_width in zip(columns, column_widths):
-        caption_lines = adaptive_lines(label, size=16, available=col_width-36)
+        caption_lines = _adaptive_lines(label, size=16, available=col_width-36)
         header_height = 44 + 19 * max(0, len(caption_lines)-1)
         if group_id is not None:
             group_headers[group_id] = (caption_lines, header_height)
@@ -4635,7 +4655,7 @@ def render_adaptive_knowledge_map(
             _adaptive_text_width(word, size=15)
             for word in str(edge["label"]).split()
         )) + 20)
-        label_lines = tuple(adaptive_lines(
+        label_lines = tuple(_adaptive_lines(
             str(edge["label"]), size=15, available=label_width-20,
         ))
         if label_width > 440 or len(label_lines) > 8:
