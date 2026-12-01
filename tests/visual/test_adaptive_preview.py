@@ -266,9 +266,18 @@ def test_adaptive_headers_fit_in_browser(tmp_path: Path) -> None:
         {"id": "e", "from": "a", "to": "b", "label": "⚡" * 10 + " " + "⚡" * 5,
          "kind": "association"},
     ])
+    rewrapped = deepcopy(small)
+    rewrapped.update(nodes=[{
+        "id": "a", "label": "Schutzauftrag nach § 8a SGB VIII", "kind": "concept",
+        "summary": (
+            "Gewichtige Anhaltspunkte lösen eine fachliche Gefährdungseinschätzung aus. "
+            "Die Verantwortung für erforderliche Schutzschritte richtet sich nach "
+            "Zuständigkeit und Trägervereinbarung."
+        ),
+    }], edges=[])
     cases = {
         "grouped": grouped, "small": small, "empty-group": empty_group,
-        "symbol-edge": symbol_edge,
+        "symbol-edge": symbol_edge, "rewrapped": rewrapped,
     }
     pages = []
     for name, value in cases.items():
@@ -398,3 +407,54 @@ def test_adaptive_ungrouped_layout_preserves_relations_without_fake_groups(kind:
             for a, b in zip(segment, segment[1:])
         )
         assert length < 40000
+
+
+@pytest.mark.parametrize(
+    ("label", "summary"),
+    [
+        (
+            "Schutzauftrag nach § 8a SGB VIII",
+            "Gewichtige Anhaltspunkte lösen eine fachliche Gefährdungseinschätzung aus. "
+            "Die Verantwortung für erforderliche Schutzschritte richtet sich nach "
+            "Zuständigkeit und Trägervereinbarung.",
+        ),
+        (
+            "Sekundärprävention: frühzeitig eingreifen",
+            "Risiken und frühe Gefährdungsanzeichen erkennen, niedrigschwellige "
+            "Beratung anbieten, Gefährdungen einschätzen und eine Verschärfung "
+            "möglichst verhindern.",
+        ),
+    ],
+)
+def test_adaptive_card_rewraps_complete_text_after_initial_estimate_rejection(
+    label: str, summary: str,
+) -> None:
+    from schauwerk.visual.native_diagram import (
+        _adaptive_card,
+        _adaptive_text_width,
+        _whole_word_lines,
+    )
+
+    # Reproduce the original failure: every ordinary width candidate
+    # contains at least one line outside the conservative browser budget.
+    for width in (160, 200, 240, 280, 320, 360, 400, 440):
+        assert any(
+            _adaptive_text_width(line, size=size) > width - 32
+            for value, size in ((label, 20), (summary, 16))
+            for line in _whole_word_lines(value, size=size, max_width=width - 32)
+        )
+    card = _adaptive_card({"label": label, "summary": summary})
+    assert " ".join(card.title) == label
+    assert " ".join(card.summary) == summary
+    assert all(
+        _adaptive_text_width(line, size=size) <= card.width - 32
+        for lines, size in ((card.title, 20), (card.summary, 16))
+        for line in lines
+    )
+
+
+def test_adaptive_card_keeps_overwide_unbreakable_word_rejected() -> None:
+    from schauwerk.visual.native_diagram import AdaptivePreviewUnavailable, _adaptive_card
+
+    with pytest.raises(AdaptivePreviewUnavailable, match="text exceeds bounded card plan"):
+        _adaptive_card({"label": "W" * 100, "summary": ""})
