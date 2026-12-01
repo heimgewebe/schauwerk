@@ -39,6 +39,24 @@ _CURRENT_AI_HANDOFF_SOURCES = {
 # Only the explicitly listed historical source paths are resolved to old bytes.
 # Receipt hashes and all other file checks continue to read the actual files.
 _HISTORICAL_SOURCE_SHA256 = {
+    # Large Canvas resource/quality separation: exact pre-change Main Git blobs
+    # at 60c72e6ce4eb0201e2d016e084b21d4b706b5392. Prior technical proofs remain
+    # historical; current editor and renderer tests cover the changed behavior.
+    "src/schauwerk/visual/native_document.py": (
+        "adcf0f07bcaf1224470b332bff0d28ee97143c7beec44ffe11f15deacafbb45b"
+    ),
+    "src/schauwerk/visual/native_offline_html.py": (
+        "b0534f1827df0723c41cb9dead2ce6b28f96f12c87c3ce78ae572351793fd924"
+    ),
+    "tests/visual/test_native_canvas_editor.py": (
+        "3ac6909c772e98ea4ab41fea2891f639b5e785dc30c383831a9191c6717b07f8"
+    ),
+    "tests/visual/test_native_offline_html.py": (
+        "99bca919997c43a0783a67566b61bb49a1998f253bd75479d87ac94e4d3e8b1f"
+    ),
+    "tests/visual/test_native_viewer_browser.py": (
+        "87eb9abb0edf9b12184d280f0631820db280798362e1bc80da433621a4ab14f7"
+    ),
     # Historical hybrid viewer: exact pre-adaptive Main Git blob at
     # e59c7a1e4691de25cf42c5536ec4c2b0c9ce254f.
     # Adaptive source has its own regressions; no prior acceptance is inherited.

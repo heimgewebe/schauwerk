@@ -41,6 +41,7 @@ from .native_diagram import (
 )
 from .native_document import (
     MAX_NATIVE_ABS_COORDINATE,
+    MAX_NATIVE_CANVAS_ITEMS,
     MAX_NATIVE_EDGES,
     MAX_NATIVE_GROUPS,
     MAX_NATIVE_NODES,
@@ -150,6 +151,7 @@ def _embedded_limits_json() -> str:
     return json.dumps(
         {
             "max_abs_coordinate": MAX_NATIVE_ABS_COORDINATE,
+            "max_canvas_items": MAX_NATIVE_CANVAS_ITEMS,
             "max_edges": MAX_NATIVE_EDGES,
             "max_groups": MAX_NATIVE_GROUPS,
             "max_nodes": MAX_NATIVE_NODES,

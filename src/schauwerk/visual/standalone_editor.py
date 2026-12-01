@@ -52,12 +52,16 @@ from schauwerk.visual.json_fidelity import (
     parse_json_with_unique_object_members,
 )
 from schauwerk.visual.native_document import (
+    MAX_NATIVE_CANVAS_ID_BYTES as MAX_NATIVE_CANVAS_ID_BYTES,
+)
+from schauwerk.visual.native_document import (
     MAX_NATIVE_EDGES,
     MAX_NATIVE_GROUPS,
     MAX_NATIVE_NODES,
     MAX_NATIVE_ROUTING_PAIRS,
     NATIVE_DOCUMENT_SCHEMA,
     NativeDocumentError,
+    assert_canvas_resource_budget,
     json_canvas_to_editing_document,
     normalize_editing_document,
 )
@@ -91,7 +95,6 @@ MAX_D2_PREVIEW_REQUEST_BYTES: Final = 512 * 1024
 NATIVE_IMPORT_SCHEMA: Final = "schauwerk-native-import-request.v1"
 NATIVE_SUPERSEDE_HEADER: Final = "X-Schauwerk-Native-Supersede"
 MAX_NATIVE_REQUEST_BYTES: Final = 5 * 1024 * 1024
-MAX_NATIVE_CANVAS_ID_BYTES: Final = 64 * 1024
 MAX_NATIVE_CACHE_BYTES: Final = 32 * 1024 * 1024
 MAX_NATIVE_CACHE_ENTRIES: Final = 32
 NATIVE_CACHE_GRACE_SECONDS: Final = 60.0
@@ -596,49 +599,11 @@ def _content_security_policy(editor_origin: str) -> str:
 
 
 def _assert_native_canvas_product_limits(value: Any) -> None:
-    """Reject structurally obvious JSON Canvas overages before expensive normalization."""
-
-    if not isinstance(value, dict):
-        return
-    nodes = value.get("nodes", [])
-    edges = value.get("edges", [])
-    if not isinstance(nodes, list) or not isinstance(edges, list):
-        return
-    node_count = len(nodes)
-    edge_count = len(edges)
-    routing_pairs = edge_count * edge_count
-    if (
-        node_count > MAX_NATIVE_NODES
-        or edge_count > MAX_NATIVE_EDGES
-        or routing_pairs > MAX_NATIVE_ROUTING_PAIRS
-    ):
-        raise StandaloneEditorError(
-            "native JSON Canvas document exceeds product complexity limits "
-            f"(groups<={MAX_NATIVE_GROUPS}, nodes<={MAX_NATIVE_NODES}, "
-            f"edges<={MAX_NATIVE_EDGES}, edge-pairs<={MAX_NATIVE_ROUTING_PAIRS})"
-        )
-    group_count = sum(
-        1
-        for node in nodes
-        if isinstance(node, dict) and node.get("type") == "group"
-    )
-    if group_count > MAX_NATIVE_GROUPS:
-        raise StandaloneEditorError(
-            "native JSON Canvas document exceeds product complexity limits "
-            f"(groups<={MAX_NATIVE_GROUPS}, nodes<={MAX_NATIVE_NODES}, "
-            f"edges<={MAX_NATIVE_EDGES}, edge-pairs<={MAX_NATIVE_ROUTING_PAIRS})"
-        )
-    identifier_bytes = sum(
-        len(identifier.encode("utf-8"))
-        for item in (*nodes, *edges)
-        if isinstance(item, dict)
-        and isinstance((identifier := item.get("id")), str)
-    )
-    if identifier_bytes > MAX_NATIVE_CANVAS_ID_BYTES:
-        raise StandaloneEditorError(
-            "native JSON Canvas identifiers exceed the rendered identity byte budget "
-            f"({identifier_bytes}>{MAX_NATIVE_CANVAS_ID_BYTES})"
-        )
+    """Reject resource overages, not a document's rendering quality tier."""
+    try:
+        assert_canvas_resource_budget(value)
+    except NativeDocumentError as exc:
+        raise StandaloneEditorError(str(exc)) from exc
 
 
 def _assert_json_canvas_request_number_tokens(payload_text: str, value: Any) -> None:

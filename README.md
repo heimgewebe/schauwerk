@@ -96,6 +96,15 @@ verbundene Kanten und Beschriftungen werden während des Drags live neu geführt
 JSON-Canvas-Dokumentmodus sind Knoten und Kanten darüber hinaus bearbeitbar, erstellbar,
 löschbar und an andere Endpunkte umhängbar; Drag und Strukturänderungen aktualisieren
 den dokumentgebundenen Zustand und können wieder als `.canvas` exportiert werden.
+
+Für große JSON-Canvas-Dokumente sind Aufnahme und Darstellungsqualität getrennt:
+Über 32 Gruppen, 128 Knoten oder 256 Kanten (65.536 Routing-Paare) wechselt die
+Ansicht automatisch auf einfache Kantenführung und natürliche Labelpositionen.
+Die native Bearbeitung und die gespeicherte Routingpräferenz bleiben erhalten;
+unterhalb der Qualitätsgrenzen wird wieder die reguläre Darstellung verwendet.
+Das unvirtualisierte Dokumentmodell bleibt auf 4.096 Knoten und Kanten zusammen
+begrenzt; die bestehenden Identitäts- und Bytebudgets bleiben zusätzlich wirksam.
+Die semantische Representation-Auto-Layout-Grenze bleibt unverändert.
 Native SVG-Ausgabe bleibt verfügbar; PNG bleibt vorerst Legacy-Funktion.
 
 ## Asset-Fundus

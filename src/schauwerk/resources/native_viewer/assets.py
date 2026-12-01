@@ -1206,7 +1206,7 @@ try {
 } catch (_) {
   throw new Error("Native viewer embedded model is invalid");
 }
-for (const key of ["max_abs_coordinate", "max_edges", "max_groups", "max_nodes", "max_routing_pairs"]) {
+for (const key of ["max_abs_coordinate", "max_canvas_items", "max_edges", "max_groups", "max_nodes", "max_routing_pairs"]) {
   if (!Number.isInteger(editingLimits?.[key]) || editingLimits[key] < 1) {
     throw new Error("Native viewer product-limit contract is incomplete");
   }
@@ -1215,6 +1215,7 @@ if (!Array.isArray(sourceModel?.nodes) || !Array.isArray(sourceModel?.edges)) {
   throw new Error("Native viewer embedded model is incomplete");
 }
 const documentMode = sourceModel.schema_version === "schauwerk-native-editing-document.v1";
+const basicCanvasQuality = documentMode && svg.dataset.canvasQuality === "basic";
 // Native documents use the validated 10m-coordinate range; read-only viewer layout keeps its 10k offset cap.
 const documentOffsetBudget = documentMode ? editingLimits.max_abs_coordinate * 2 : undefined;
 const embeddedNativeViewer = window.parent !== window;
@@ -1418,20 +1419,10 @@ function uniqueId(prefix, values) {
 }
 
 function documentMutationWithinProductLimits(document, { addNodes = 0, addEdges = 0 } = {}) {
-  const nodeCount = document.nodes.length + addNodes;
-  const edgeCount = document.edges.length + addEdges;
-  if (nodeCount > editingLimits.max_nodes) {
-    setStatus(`Produktgrenze erreicht · maximal ${editingLimits.max_nodes} Knoten`);
-    return false;
-  }
-  if (
-    edgeCount > editingLimits.max_edges ||
-    edgeCount * edgeCount > editingLimits.max_routing_pairs
-  ) {
-    setStatus(
-      `Produktgrenze erreicht · maximal ${editingLimits.max_edges} Kanten ` +
-      `und ${editingLimits.max_routing_pairs} Routing-Paare`
-    );
+  const count = document.nodes.length + document.edges.length + addNodes + addEdges;
+  if (count > editingLimits.max_canvas_items) {
+    setStatus("Ressourcengrenze erreicht · maximal " +
+      editingLimits.max_canvas_items + " Elemente und Verbindungen zusammen");
     return false;
   }
   return true;
@@ -2274,6 +2265,9 @@ function refreshAdaptiveRoutes() {
 }
 
 function relocateLiveEdgeLabels() {
+  // Large explicit-geometry documents keep inexpensive natural label positions.
+  // Never run the all-pairs collision solver on the simplified quality tier.
+  if (basicCanvasQuality) return;
   // Other native representation kinds keep their existing routing contract.
   if (!documentMode && !knowledgeMapOverview) {
     refreshProcessLocalSelfLoops();
@@ -3007,18 +3001,27 @@ function setDocumentControlState(
   control.title = enabled ? enabledTitle : disabledTitle;
 }
 
-function routingMode() {
+function requestedRoutingMode() {
   return sourceModel?.source?.schauwerk?.edgeRouting === "smart" ? "smart" : "simple";
+}
+function routingMode() {
+  return basicCanvasQuality ? "simple" : requestedRoutingMode();
 }
 function updateRoutingControl() {
   if (!(smartRoutingButton instanceof HTMLButtonElement)) return;
   smartRoutingButton.hidden = !documentEditorHosted;
-  const active = routingMode() === "smart";
+  const active = requestedRoutingMode() === "smart";
   smartRoutingButton.disabled = observationMode;
   smartRoutingButton.setAttribute("aria-pressed", String(active));
   smartRoutingButton.setAttribute("aria-label",
     active ? "Intelligente Kantenführung ausschalten" : "Intelligente Kantenführung einschalten");
-  smartRoutingButton.textContent = "Intelligente Kantenführung: " + (active ? "Ein" : "Aus");
+  smartRoutingButton.textContent = basicCanvasQuality
+    ? "Kantenführung: vereinfacht"
+    : "Intelligente Kantenführung: " + (active ? "Ein" : "Aus");
+  smartRoutingButton.title = basicCanvasQuality
+    ? "Großes Dokument · vereinfachte Darstellung; alle Elemente bleiben editierbar. " +
+      "Gespeicherte intelligente Kantenführung: " + (active ? "Ein" : "Aus")
+    : "";
 }
 function updateDocumentToolbarState() {
   if (!documentEditorHosted) return;
@@ -4114,7 +4117,7 @@ observationButton?.addEventListener("click", () => {
 });
 smartRoutingButton?.addEventListener("click", () => {
   if (!documentEditorHosted || observationMode) return;
-  const next = routingMode() === "smart" ? "simple" : "smart";
+  const next = requestedRoutingMode() === "smart" ? "simple" : "smart";
   const snapshot = documentSnapshot();
   if (!snapshot) return;
   snapshot.source.schauwerk = { ...(snapshot.source.schauwerk || {}), edgeRouting: next };

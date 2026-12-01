@@ -24,7 +24,10 @@ from urllib.request import urlopen
 import pytest
 
 from schauwerk.visual.native_diagram import render_native_editing_document
-from schauwerk.visual.native_document import json_canvas_to_editing_document
+from schauwerk.visual.native_document import (
+    MAX_NATIVE_CANVAS_ITEMS,
+    json_canvas_to_editing_document,
+)
 from schauwerk.visual.native_offline_html import (
     MAX_OFFLINE_HTML_BYTES,
     OFFLINE_HTML_SCHEMA,
@@ -257,8 +260,18 @@ def test_offline_html_rejects_invalid_canvas_oversize_and_depth() -> None:
         {"id": f"n{index}", "type": "text", "text": "x", "x": index, "y": 0, "width": 10, "height": 10}
         for index in range(200)
     )
-    with pytest.raises(OfflineHtmlError, match="complexity"):
+    # A formerly over-limit Canvas is exportable with its corresponding SVG.
+    assert build_offline_html(big, _svg(big), title="T")
+    with pytest.raises(OfflineHtmlError, match="SVG nodes do not match"):
         build_offline_html(big, svg, title="T")
+    oversized = copy.deepcopy(canvas)
+    oversized["nodes"].extend(
+        {"id": f"large{i}", "type": "text", "text": "x", "x": i,
+         "y": 0, "width": 10, "height": 10}
+        for i in range(MAX_NATIVE_CANVAS_ITEMS + 1)
+    )
+    with pytest.raises(OfflineHtmlError, match="item resource budget"):
+        build_offline_html(oversized, svg, title="T")
 
 
 def test_offline_html_keeps_long_unicode_text_and_bounded_title() -> None:
