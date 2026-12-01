@@ -2722,7 +2722,7 @@ def test_native_product_admission_rejects_oversized_embedded_canvas_before_norma
         "source": {
             "nodes": [
                 {"id": f"source-{index}", "type": "text"}
-                for index in range(standalone_editor.MAX_NATIVE_NODES + 1)
+                for index in range(4097)
             ],
             "edges": [],
         },
@@ -2743,7 +2743,7 @@ def test_native_product_admission_rejects_oversized_embedded_canvas_before_norma
         unexpected_normalization,
     )
 
-    with pytest.raises(StandaloneEditorError, match="complexity limits"):
+    with pytest.raises(StandaloneEditorError, match="item resource budget"):
         _native_product_input(value)
     assert normalization_called is False
 

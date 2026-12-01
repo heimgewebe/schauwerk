@@ -26,7 +26,12 @@ from .grapheme import (
     iter_grapheme_clusters,
 )
 from .native_canvas_smart_router import route_edge as _canvas_smart_route_edge
-from .native_document import NATIVE_DOCUMENT_SCHEMA, NativeDocumentError
+from .native_document import (
+    NATIVE_DOCUMENT_SCHEMA,
+    NativeDocumentError,
+    assert_canvas_resource_budget,
+    canvas_quality_budget_exceeded,
+)
 from .representation import RepresentationError, validate_representation_input
 
 __all__ = ["render_native_diagram", "render_native_editing_document"]
@@ -15130,6 +15135,8 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
     if not isinstance(edges, list):
         raise NativeDocumentError("native editing document edges are invalid")
 
+    assert_canvas_resource_budget(document)
+    basic_quality = canvas_quality_budget_exceeded(nodes, edges)
     node_by_id = {str(node["id"]): node for node in nodes}
     source_canvas = document.get("source")
     routing_options = (
@@ -15138,10 +15145,13 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         else {}
     )
     smart_routing = (
-        isinstance(routing_options, Mapping)
+        not basic_quality
+        and isinstance(routing_options, Mapping)
         and routing_options.get("edgeRouting") == "smart"
     )
     routing_attribute = 'data-edge-routing="smart" ' if smart_routing else ""
+    if basic_quality:
+        routing_attribute += 'data-canvas-quality="basic" '
 
     pair_counts: dict[tuple[str, str], int] = {}
     pair_slots: dict[tuple[str, str], int] = {}
@@ -15224,7 +15234,8 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             )
         )
 
-    edge_layouts = _canvas_relocate_occluded_edge_labels(edge_layouts, nodes)
+    if not basic_quality:
+        edge_layouts = _canvas_relocate_occluded_edge_labels(edge_layouts, nodes)
 
     margin = 88
     if nodes:
@@ -15307,7 +15318,6 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         for node_index, node in enumerate(nodes)
         if str(node["type"]) != "group"
     ]
-    remaining_canvas_text_lines = _CANVAS_MAX_NODE_TEXT_LINES
     remaining_canvas_text_bytes = _CANVAS_MAX_EMITTED_TEXT_BYTES
     remaining_labeled_canvas_items = sum(
         _canvas_has_layout_content(
@@ -15317,6 +15327,12 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         )
         for _, node in canvas_node_render_order
     ) + sum(_canvas_has_layout_content(layout[8]) for layout in edge_layouts)
+    # The historic line budget limits detail, not the number of visible items.
+    # Admission bounds total labeled items; reserve one line for each of them.
+    # Keep the existing budget for smaller documents and the byte budget intact.
+    remaining_canvas_text_lines = max(
+        _CANVAS_MAX_NODE_TEXT_LINES, remaining_labeled_canvas_items
+    )
 
     def fair_text_byte_budget(*, has_visible_label: bool) -> int:
         if (

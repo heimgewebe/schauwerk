@@ -20,6 +20,10 @@ __all__ = [
     "MAX_NATIVE_NODES",
     "MAX_NATIVE_EDGES",
     "MAX_NATIVE_ROUTING_PAIRS",
+    "MAX_NATIVE_CANVAS_ITEMS",
+    "MAX_NATIVE_CANVAS_ID_BYTES",
+    "assert_canvas_resource_budget",
+    "canvas_quality_budget_exceeded",
     "MAX_NATIVE_ABS_COORDINATE",
     "NativeDocumentError",
     "editing_document_to_json_canvas",
@@ -35,6 +39,10 @@ MAX_NATIVE_NODES: Final = 128
 MAX_NATIVE_EDGES: Final = 256
 # The finite pair budget must admit the published 256-edge product limit.
 MAX_NATIVE_ROUTING_PAIRS: Final = 65_536
+# Explicit-geometry Canvas does not require the semantic auto-layout budget.
+# Bound the unvirtualized editor's DOM/model cardinality independently of routing.
+MAX_NATIVE_CANVAS_ITEMS: Final = 4096
+MAX_NATIVE_CANVAS_ID_BYTES: Final = 64 * 1024
 _ALLOWED_NODE_TYPES: Final = frozenset({"text", "file", "link", "group"})
 _ALLOWED_SIDES: Final = frozenset({"top", "right", "bottom", "left"})
 _ALLOWED_ENDS: Final = frozenset({"none", "arrow"})
@@ -45,6 +53,44 @@ _MAX_JAVASCRIPT_SAFE_INTEGER: Final = (1 << 53) - 1
 
 class NativeDocumentError(ValueError):
     """Raised when editable document input violates the bounded contract."""
+
+
+def assert_canvas_resource_budget(value: Any) -> None:
+    """Bound allocation/identity fanout before copying or rendering a Canvas."""
+    if not isinstance(value, Mapping):
+        return
+    nodes = value.get("nodes", [])
+    edges = value.get("edges", [])
+    if not isinstance(nodes, list) or not isinstance(edges, list):
+        return
+    count = len(nodes) + len(edges)
+    if count > MAX_NATIVE_CANVAS_ITEMS:
+        raise NativeDocumentError(
+            "native JSON Canvas document exceeds the editor item resource budget "
+            f"({count}>{MAX_NATIVE_CANVAS_ITEMS} nodes and edges combined)"
+        )
+    identifier_bytes = sum(
+        len(identifier.encode("utf-8"))
+        for items in (nodes, edges)
+        for item in items
+        if isinstance(item, Mapping)
+        and isinstance((identifier := item.get("id")), str)
+    )
+    if identifier_bytes > MAX_NATIVE_CANVAS_ID_BYTES:
+        raise NativeDocumentError(
+            "native JSON Canvas identifiers exceed the rendered identity byte budget "
+            f"({identifier_bytes}>{MAX_NATIVE_CANVAS_ID_BYTES})"
+        )
+
+
+def canvas_quality_budget_exceeded(nodes: list, edges: list) -> bool:
+    """Select bounded basic geometry without changing the editable source."""
+    return (
+        len(nodes) > MAX_NATIVE_NODES
+        or len(edges) > MAX_NATIVE_EDGES
+        or len(edges) ** 2 > MAX_NATIVE_ROUTING_PAIRS
+        or sum(node.get("type") == "group" for node in nodes) > MAX_NATIVE_GROUPS
+    )
 
 
 def _canonical_json(value: Any) -> bytes:
@@ -141,6 +187,7 @@ def validate_json_canvas(value: Any) -> dict[str, Any]:
 
     if not isinstance(value, Mapping):
         raise NativeDocumentError("JSON Canvas input must be one object")
+    assert_canvas_resource_budget(value)
     _assert_javascript_safe_integers(value)
     # Schauwerk's namespaced rendering preference belongs to the document,
     # never to localStorage; absent means unchanged legacy Canvas routing.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import xml.etree.ElementTree as ET
 from functools import partial
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import schauwerk.visual.standalone_editor as standalone_editor
-from schauwerk.visual import native_offline_html
+from schauwerk.visual import native_diagram, native_document, native_offline_html
 from schauwerk.visual.native_document import (
     NATIVE_DOCUMENT_SCHEMA,
     editing_document_to_json_canvas,
@@ -104,9 +105,8 @@ def test_native_product_input_accepts_canvas_without_losing_geometry_or_extensio
     assert editing_document_to_json_canvas(document) == source
 
 
-def test_native_json_canvas_admits_all_256_edges_without_weakening_product_limits() -> None:
-    # The real product previously rejected 48/256 because 256**2 > 32_768.
-    # Keep the pair bound finite, exactly matching the advertised edge cap.
+def test_native_json_canvas_crosses_previous_edge_quality_boundary() -> None:
+    # The former pair cap is now a quality threshold, not an admission gate.
     edge_count = standalone_editor.MAX_NATIVE_EDGES
     assert edge_count == 256
     assert edge_count * edge_count == standalone_editor.MAX_NATIVE_ROUTING_PAIRS
@@ -134,10 +134,88 @@ def test_native_json_canvas_admits_all_256_edges_without_weakening_product_limit
         "fromNode": "source",
         "toNode": "target",
     }]}
-    with pytest.raises(StandaloneEditorError, match="product complexity limits"):
-        _native_product_input(_request(over_limit))
-    with pytest.raises(native_offline_html.OfflineHtmlError, match="complexity limits"):
-        native_offline_html._assert_canvas_limits(over_limit)
+    over_document = _native_product_input(_request(over_limit))
+    assert editing_document_to_json_canvas(over_document) == over_limit
+    native_offline_html._assert_canvas_limits(over_limit)
+    svg = ET.fromstring(native_diagram.render_native_editing_document(over_document))
+    assert svg.get("data-canvas-quality") == "basic"
+
+
+@pytest.mark.parametrize(
+    "groups,nodes,edges",
+    [(33, 2, 1), (0, 129, 1), (0, 2, 257), (33, 129, 257), (40, 400, 800),
+     (0, 4096, 0), (0, 2, 4094), (33, 2031, 2032)],
+)
+def test_large_canvas_keeps_source_and_uses_bounded_geometry(
+    monkeypatch: pytest.MonkeyPatch, groups: int, nodes: int, edges: int,
+) -> None:
+    canvas = {
+        "schauwerk": {"edgeRouting": "smart", "extension": "preserve"},
+        "customTopLevel": {"unicode": "✓"},
+        "nodes": [
+            {
+                "id": f"g{i}", "type": "group", "label": f"Gruppe {i}",
+                "x": i * 350, "y": -300, "width": 320, "height": 250,
+            }
+            for i in range(groups)
+        ] + [
+            {
+                "id": f"n{i}", "type": "text", "text": f"Knoten {i}",
+                "x": (i % 20) * 300, "y": (i // 20) * 180,
+                "width": 240, "height": 130, "custom": i,
+            }
+            for i in range(nodes)
+        ],
+        "edges": [
+            {
+                "id": f"e{i}", "fromNode": f"n{i % nodes}",
+                "toNode": f"n{(i + 1) % nodes}", "label": f"Kante {i}",
+                "customEdge": {"i": i},
+            }
+            for i in range(edges)
+        ],
+    }
+
+    def expensive(*args: object, **kwargs: object) -> None:
+        raise AssertionError("large canvas must bypass expensive routing and label relocation")
+
+    monkeypatch.setattr(native_diagram, "_canvas_smart_route_edge", expensive)
+    monkeypatch.setattr(native_diagram, "_canvas_relocate_occluded_edge_labels", expensive)
+    document = _native_product_input(_request(canvas))
+    assert editing_document_to_json_canvas(document) == canvas
+    svg = native_diagram.render_native_editing_document(document)
+    root = ET.fromstring(svg)
+    assert root.get("data-canvas-quality") == "basic"
+    assert root.get("data-edge-routing") is None
+    ids = {e.get("data-source-id") for e in root.iter() if e.get("data-source-id")}
+    assert ids == {item["id"] for item in canvas["nodes"] + canvas["edges"]}
+    # A title/tooltip is not a visible label. Every short label must remain
+    # actual SVG text even at the hard combined item cap.
+    visible = {
+        group.get("data-source-id"): "".join(
+            text.text or "" for text in group.findall("{http://www.w3.org/2000/svg}text")
+        )
+        for group in root.iter()
+        if group.get("data-source-id")
+    }
+    expected = {
+        item["id"]: item.get("text", item.get("label"))
+        for item in canvas["nodes"] + canvas["edges"]
+    }
+    assert visible == expected
+    assert document["source"]["schauwerk"]["edgeRouting"] == "smart"
+    offline = native_offline_html.build_offline_html(canvas, svg, title=document["title"])
+    assert offline
+    document["nodes"][-1]["x"] += 31
+    document["nodes"][-1]["label"] = "Geändert"
+    edited = _native_product_input(document)
+    exported = editing_document_to_json_canvas(edited)
+    assert exported["nodes"][-1]["x"] == canvas["nodes"][-1]["x"] + 31
+    assert exported["nodes"][-1]["text"] == "Geändert"
+    assert exported["nodes"][:-1] == canvas["nodes"][:-1]
+    assert exported["edges"] == canvas["edges"]
+    assert exported["schauwerk"] == canvas["schauwerk"]
+    assert editing_document_to_json_canvas(_native_product_input(_request(exported))) == exported
 
 
 def test_native_product_input_rebinds_digest_to_current_document_state() -> None:
@@ -434,7 +512,7 @@ def test_json_canvas_product_count_gate_runs_before_expensive_conversion(
     source = {
         "nodes": [
             {"id": f"node-{index}", "type": "text"}
-            for index in range(standalone_editor.MAX_NATIVE_NODES + 1)
+            for index in range(native_document.MAX_NATIVE_CANVAS_ITEMS + 1)
         ],
         "edges": [],
     }
@@ -450,7 +528,7 @@ def test_json_canvas_product_count_gate_runs_before_expensive_conversion(
         "json_canvas_to_editing_document",
         unexpected_conversion,
     )
-    with pytest.raises(StandaloneEditorError, match="product complexity limits"):
+    with pytest.raises(StandaloneEditorError, match="item resource budget"):
         _native_product_input(_request(source))
     assert conversion_called is False
 
@@ -461,13 +539,13 @@ def test_json_canvas_product_count_gate_runs_before_expensive_conversion(
         {
             "nodes": [
                 {"id": f"node-{index}", "type": "text"}
-                for index in range(standalone_editor.MAX_NATIVE_NODES + 1)
+                for index in range(native_document.MAX_NATIVE_CANVAS_ITEMS + 1)
             ]
         },
         {
             "edges": [
                 {"id": f"edge-{index}"}
-                for index in range(standalone_editor.MAX_NATIVE_EDGES + 1)
+                for index in range(native_document.MAX_NATIVE_CANVAS_ITEMS + 1)
             ]
         },
     ],
@@ -488,6 +566,6 @@ def test_json_canvas_product_count_gate_treats_omitted_arrays_as_empty(
         "json_canvas_to_editing_document",
         unexpected_conversion,
     )
-    with pytest.raises(StandaloneEditorError, match="product complexity limits"):
+    with pytest.raises(StandaloneEditorError, match="item resource budget"):
         _native_product_input(_request(source))
     assert conversion_called is False

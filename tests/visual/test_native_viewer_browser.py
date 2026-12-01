@@ -1200,14 +1200,20 @@ try {
     assert 'data-coordinate-browser-regression="fail"' not in completed.stdout, completed.stdout
 
 
+@pytest.mark.parametrize("at_resource_limit", [True, False])
 def test_native_canvas_browser_blocks_node_creation_past_product_limit(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_resource_limit: bool,
 ) -> None:
     chrome = _chrome()
     if chrome is None:
         _skip_or_fail_browser("Google Chrome is unavailable for canvas limit regression")
         raise AssertionError("unreachable")
 
+    # Exercise the hard budget with a small configured cap, and separately
+    # prove that the real cap allows editing past the old 128-node threshold.
+    initial_count = 128 if at_resource_limit else 129
+    if at_resource_limit:
+        monkeypatch.setattr("schauwerk.visual.native_viewer.MAX_NATIVE_CANVAS_ITEMS", 128)
     canvas_source = {
         "nodes": [
             {
@@ -1219,7 +1225,7 @@ def test_native_canvas_browser_blocks_node_creation_past_product_limit(
                 "height": 70,
                 "text": f"Node {index}",
             }
-            for index in range(128)
+            for index in range(initial_count)
         ]
     }
     document = json_canvas_to_editing_document(
@@ -1258,6 +1264,8 @@ const waitUntil = async (predicate, label, attempts = 200) => {
 };
 try {
   const svg = document.querySelector("#nativeDiagram");
+  const atResourceLimit = __AT_RESOURCE_LIMIT__;
+  const initialCount = atResourceLimit ? 128 : 129;
   // Chrome --dump-dom virtual time can starve the viewer's one-shot initial
   // requestAnimationFrame publication. Reuse the real hosted reset control
   // after app.js installed its handler to synchronously republish the same
@@ -1269,7 +1277,7 @@ try {
   resetLayoutButton.click();
   await waitUntil(
     () =>
-      svg?.querySelectorAll('[data-source-kind="node"]').length === 128 &&
+      svg?.querySelectorAll('[data-source-kind="node"]').length === initialCount &&
       window.__nativeLimitMessages.length > 0,
     "limit probe deterministic startup timed out",
   );
@@ -1291,10 +1299,21 @@ try {
   const blockedRebuilds = window.__nativeLimitMessages.filter(
     (message) => message.event === "native-document-rebuild",
   );
+  if (!atResourceLimit) {
+    if (svg.dataset.canvasQuality !== "basic")
+      throw new Error("old limit did not select basic quality");
+    if (document.querySelector("#smartRouting").textContent !== "Kantenführung: vereinfacht")
+      throw new Error("basic quality is not indicated");
+    const rebuilt = blockedRebuilds.at(-1);
+    if (!rebuilt || rebuilt.document.nodes.length !== 130 ||
+        rebuilt.canvas.nodes.length !== 130)
+      throw new Error("large document could not create another node");
+    document.documentElement.dataset.limitBrowserRegression = "pass";
+  } else {
   if (blockedRebuilds.length !== 0) {
-    throw new Error("129th node escaped the product-limit precheck");
+    throw new Error("129th node escaped the resource-budget precheck");
   }
-  if (!status.textContent.includes("maximal 128 Knoten")) {
+  if (!status.textContent.includes("maximal 128 Elemente und Verbindungen")) {
     throw new Error("node limit was not explained in the viewer status");
   }
   if (svg.querySelectorAll('[data-source-kind="node"]').length !== 128) {
@@ -1337,6 +1356,7 @@ try {
   }
 
   document.documentElement.dataset.limitBrowserRegression = "pass";
+  }
 } catch (error) {
   document.documentElement.dataset.limitBrowserRegression = "fail";
   document.documentElement.dataset.limitBrowserRegressionError = String(
@@ -1345,6 +1365,7 @@ try {
 }
 </script>
 """
+    browser_probe = browser_probe.replace("__AT_RESOURCE_LIMIT__", str(at_resource_limit).lower())
     index_path.write_text(index.replace(app_tag, browser_probe), encoding="utf-8")
     _write_document_probe_host(output)
 
@@ -3092,7 +3113,7 @@ def test_knowledge_map_relocated_labels_remain_inside_svg_viewbox(
   <rect id="label" x="200" y="5" width="100" height="30"/>
 </svg>
 <script>
-const documentMode = false, knowledgeMapOverview = true;
+const documentMode = false, knowledgeMapOverview = true, basicCanvasQuality = false;
 const svg = document.getElementById("canvas");
 const card = document.getElementById("card");
 const label = document.getElementById("label");

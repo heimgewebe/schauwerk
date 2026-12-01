@@ -24,11 +24,8 @@ from typing import Any, Final
 from schauwerk.resources.native_offline_html.assets import VIEWER_CSS, VIEWER_JS
 from schauwerk.visual.native_diagram import render_native_editing_document
 from schauwerk.visual.native_document import (
-    MAX_NATIVE_EDGES,
-    MAX_NATIVE_GROUPS,
-    MAX_NATIVE_NODES,
-    MAX_NATIVE_ROUTING_PAIRS,
     NativeDocumentError,
+    assert_canvas_resource_budget,
     json_canvas_to_editing_document,
 )
 from schauwerk.visual.native_viewer import _bounded_html_title
@@ -442,16 +439,10 @@ def sanitize_native_svg(svg: str) -> SanitizedSvg:
 
 
 def _assert_canvas_limits(canvas: Mapping[str, Any]) -> None:
-    nodes = canvas.get("nodes", [])
-    edges = canvas.get("edges", [])
-    groups = sum(1 for node in nodes if node.get("type") == "group")
-    if (
-        len(nodes) > MAX_NATIVE_NODES
-        or len(edges) > MAX_NATIVE_EDGES
-        or len(edges) * len(edges) > MAX_NATIVE_ROUTING_PAIRS
-        or groups > MAX_NATIVE_GROUPS
-    ):
-        raise OfflineHtmlError("JSON Canvas document exceeds the product complexity limits")
+    try:
+        assert_canvas_resource_budget(canvas)
+    except NativeDocumentError as exc:
+        raise OfflineHtmlError(str(exc)) from exc
 
 
 _TYPE_LABELS: Final = {"text": "Text", "file": "Datei", "link": "Link", "group": "Gruppe"}
