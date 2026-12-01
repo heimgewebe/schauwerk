@@ -15318,7 +15318,6 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         for node_index, node in enumerate(nodes)
         if str(node["type"]) != "group"
     ]
-    remaining_canvas_text_lines = _CANVAS_MAX_NODE_TEXT_LINES
     remaining_canvas_text_bytes = _CANVAS_MAX_EMITTED_TEXT_BYTES
     remaining_labeled_canvas_items = sum(
         _canvas_has_layout_content(
@@ -15328,6 +15327,12 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         )
         for _, node in canvas_node_render_order
     ) + sum(_canvas_has_layout_content(layout[8]) for layout in edge_layouts)
+    # The historic line budget limits detail, not the number of visible items.
+    # Admission bounds total labeled items; reserve one line for each of them.
+    # Keep the existing budget for smaller documents and the byte budget intact.
+    remaining_canvas_text_lines = max(
+        _CANVAS_MAX_NODE_TEXT_LINES, remaining_labeled_canvas_items
+    )
 
     def fair_text_byte_budget(*, has_visible_label: bool) -> int:
         if (

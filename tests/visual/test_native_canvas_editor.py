@@ -141,8 +141,11 @@ def test_native_json_canvas_crosses_previous_edge_quality_boundary() -> None:
     assert svg.get("data-canvas-quality") == "basic"
 
 
-@pytest.mark.parametrize("groups,nodes,edges", [(33, 2, 1), (0, 129, 1), (0, 2, 257),
-                                               (33, 129, 257), (40, 400, 800)])
+@pytest.mark.parametrize(
+    "groups,nodes,edges",
+    [(33, 2, 1), (0, 129, 1), (0, 2, 257), (33, 129, 257), (40, 400, 800),
+     (0, 4096, 0), (0, 2, 4094), (33, 2031, 2032)],
+)
 def test_large_canvas_keeps_source_and_uses_bounded_geometry(
     monkeypatch: pytest.MonkeyPatch, groups: int, nodes: int, edges: int,
 ) -> None:
@@ -186,6 +189,20 @@ def test_large_canvas_keeps_source_and_uses_bounded_geometry(
     assert root.get("data-edge-routing") is None
     ids = {e.get("data-source-id") for e in root.iter() if e.get("data-source-id")}
     assert ids == {item["id"] for item in canvas["nodes"] + canvas["edges"]}
+    # A title/tooltip is not a visible label. Every short label must remain
+    # actual SVG text even at the hard combined item cap.
+    visible = {
+        group.get("data-source-id"): "".join(
+            text.text or "" for text in group.findall("{http://www.w3.org/2000/svg}text")
+        )
+        for group in root.iter()
+        if group.get("data-source-id")
+    }
+    expected = {
+        item["id"]: item.get("text", item.get("label"))
+        for item in canvas["nodes"] + canvas["edges"]
+    }
+    assert visible == expected
     assert document["source"]["schauwerk"]["edgeRouting"] == "smart"
     offline = native_offline_html.build_offline_html(canvas, svg, title=document["title"])
     assert offline
