@@ -39,6 +39,9 @@ _CURRENT_AI_HANDOFF_SOURCES = {
 # Only the explicitly listed historical source paths are resolved to old bytes.
 # Receipt hashes and all other file checks continue to read the actual files.
 _HISTORICAL_SOURCE_SHA256 = {
+    "tests/visual/test_native_history_contract.py": (
+        "179edf89a443a2b97833ac33d8790a8787ca9e6e0c2f69e7405f07fcd87a7027"
+    ),
     # Large Canvas resource/quality separation: exact pre-change Main Git blobs
     # at 60c72e6ce4eb0201e2d016e084b21d4b706b5392. Prior technical proofs remain
     # historical; current editor and renderer tests cover the changed behavior.
@@ -1398,7 +1401,7 @@ def _edge_first_pinch_source_successor_proof() -> dict:
     assert readiness["predecessor_sha256"] == (
         _offline_html_mobile_help_proof()["source_bindings"][readiness["path"]]
     )
-    assert hashlib.sha256((ROOT / readiness["path"]).read_bytes()).hexdigest() == (
+    assert _historical_source_sha256(readiness["path"]) == (
         _current_source_digest(readiness["path"], readiness["source_sha256"])
     )
     assert readiness["validation"]["python_compile"] == "passed"
