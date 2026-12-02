@@ -31,3 +31,25 @@ def test_reported_okja_preserves_all_semantic_elements() -> None:
         ]
         assert set(rendered) == expected
         assert len(rendered) == len(expected)
+
+def test_reported_okja_edge_labels_do_not_overlap() -> None:
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    root = ET.fromstring(render_native_diagram(raw))
+    ns = "{http://www.w3.org/2000/svg}"
+    labels = {}
+    for group in root.iter():
+        if group.get("data-source-kind") == "edge":
+            rect = group.find(ns + "rect")
+            assert rect is not None
+            labels[group.get("data-source-id")] = tuple(
+                float(rect.attrib[k]) for k in ("x", "y", "width", "height")
+            )
+    assert len(labels) == len(raw["edges"])
+    conflicts = []
+    for index, (first, a) in enumerate(labels.items()):
+        for second, b in list(labels.items())[index + 1:]:
+            dx = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+            dy = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+            if dx > 2 and dy > 2:
+                conflicts.append((first, second))
+    assert not conflicts, conflicts

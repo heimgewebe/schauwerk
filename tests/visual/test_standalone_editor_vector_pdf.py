@@ -1,6 +1,7 @@
 # ruff: noqa: E501
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -36,6 +37,8 @@ def test_vector_pdf_print_is_separate_from_raster_download(tmp_path: Path) -> No
     assert '[data-source-kind].is-muted {\n  display: none;' in css
     assert 'body.schaubild-vector-print > .print-instruction,' in css
     assert 'body.schaubild-vector-print > .print-button { display: none' in css
+    assert 'function buildPrintTextAppendix(printDocument, vector, representation)' in js
+    assert 'body.schaubild-vector-print > .print-text-appendix' in css
     assert 'function printNativeVectorPdf()' in js
     assert 'if (format === "pdf-vector")' in js
     assert 'printNativeVectorPdf();' in js
@@ -124,6 +127,9 @@ const wait = async (pred, label) => {
   const frame = document.querySelector("#editorFrame");
   await wait(() => frame.contentDocument?.querySelector("#nativeViewport")
     && !document.querySelector("#workspace").hidden, "native viewport");
+  // The SVG arrives before its JavaScript and the hosted history handshake.
+  await wait(() => frame.contentDocument?.readyState === "complete"
+    && !frame.inert && frame.contentDocument?.querySelector("path.native-edge-hit"), "initial canvas ready");
   const previousFrame = frame.getAttribute("src");
   const previousDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
   const previousUndo = document.querySelector("#nativeUndoButton").disabled;
@@ -146,6 +152,9 @@ const wait = async (pred, label) => {
     if (!fallbackButton) throw new Error("manual Safari print fallback missing");
     fallbackButton.click();
     await wait(() => child.printed === 2, "manual print call");
+    if (childDoc.body.querySelector(".print-text-appendix")) {
+      throw new Error("JSON Canvas unexpectedly received semantic appendix");
+    }
     const svg = childDoc.body.querySelector("svg");
     if (svg.namespaceURI !== "http://www.w3.org/2000/svg"
         || svg.querySelector("image, script, foreignObject")
@@ -240,6 +249,142 @@ const wait = async (pred, label) => {
       if (originalViewBox === null) sourceSvg.removeAttribute("viewBox");
       else sourceSvg.setAttribute("viewBox", originalViewBox);
     }
+    // A real semantic import exercises standard layout truncation. Verify
+    // the actual print tab, not a fabricated graph or detached HTML document.
+    const originalConfirm = window.confirm;
+    // The test has no user data. Accept an unsaved synthetic Canvas prompt
+    // without blocking the browser's CDP event loop.
+    window.confirm = () => true;
+    try {
+      document.querySelector("#workspaceCloseButton").click();
+    } finally {
+      window.confirm = originalConfirm;
+    }
+    await wait(() => document.querySelector("#workspace").hidden, "start view");
+    const fullLabel = "Institutionelle Verantwortung und beteiligungsorientierte Schutzkonzepte im pädagogischen Alltag";
+    const fullSummary = ("Verantwortung für nachvollziehbare Entscheidungen und die kontinuierliche Überprüfung von fachlichen Voraussetzungen. ".repeat(3)
+      + "Abschlusssatz <wörtlich> und unverändert.").trim();
+    const fullRelation = "Begründet die Entscheidung unter Berücksichtigung der institutionellen Zuständigkeit und fachlichen Abwägung";
+    const representation = {
+      schema_version: "schauwerk-representation-input.v1",
+      id: "print_longtext", title: "Langtextprüfung", purpose: "Vollständige Druckfassung",
+      intent: "knowledge_map", groups: [{id: "theme", label: "Kurze Gruppe"}],
+      nodes: [
+        {id: "long", kind: "concept", label: fullLabel, summary: fullSummary},
+        {id: "short", kind: "concept", group: "theme", label: "Entscheidung", summary: "Folgen"}
+      ],
+      edges: [{id: "relation", from: "long", to: "short", kind: "association", label: fullRelation}],
+      requirements: {}, requested_formats: []
+    };
+    document.querySelector("#sourceInput").value = JSON.stringify(representation);
+    document.querySelector("#openPasteButton").click();
+    const currentSvg = () => document.querySelector("#editorFrame").contentDocument?.querySelector("#nativeDiagram");
+    await wait(() => !document.querySelector("#workspace").hidden
+      && currentSvg()?.querySelector('[data-source-id="long"]'), "semantic graph");
+    // This semantic fixture has no saved layout and announces its initial fit.
+    // Wait for the actual module/fit, not merely the already parsed static SVG.
+    await wait(() => {
+      const doc = document.querySelector("#editorFrame").contentDocument;
+      return doc?.readyState === "complete"
+        && doc.querySelector("path.native-edge-hit")
+        && doc.querySelector("#status")?.textContent.startsWith("Ansicht angepasst");
+    }, "semantic viewer initialized");
+    const source = currentSvg();
+    const groupCaption = source.querySelector('[data-source-kind="group"][data-source-id="theme"] > text');
+    if (groupCaption?.textContent.trim() !== "Kurze Gruppe") {
+      throw new Error("complete standard group caption missing");
+    }
+    // Auto-fit can legitimately resize invisible edge hit targets when the
+    // print tab opens or the host toolbar wraps. Keep the synchronous full
+    // markup check and compare the persistent graph after asynchronous print.
+    const graphMarkup = () => {
+      const clone = source.cloneNode(true);
+      clone.classList.remove("is-compact-overview");
+      clone.querySelectorAll("path.native-edge-hit").forEach((path) => path.removeAttribute("stroke-width"));
+      return clone.outerHTML;
+    };
+    const sourceMarkup = source.outerHTML;
+    const sourceGraphMarkup = graphMarkup();
+    const sourceFrame = document.querySelector("#editorFrame").getAttribute("src");
+    const sourceDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
+    // SVG title/desc preserve source text but are not rendered text.
+    const longCard = source.querySelector('[data-source-id="long"]');
+    const visibleText = [...longCard.querySelectorAll("text")]
+      .map((element) => element.textContent).join(" ");
+    const compact = (value) => value.replace(/\s/gu, "");
+    if (compact(visibleText).includes(compact(fullSummary))) {
+      throw new Error("long-text fixture no longer establishes truncated visible text");
+    }
+    let actualChild;
+    window.open = (...args) => {
+      actualChild = originalOpen.apply(window, args);
+      if (actualChild) actualChild.print = () => {};
+      return actualChild;
+    };
+    document.querySelector('[data-export="pdf-vector"]').click();
+    if (source.outerHTML !== sourceMarkup) throw new Error("synchronous export mutated source SVG");
+    await wait(() => actualChild?.document.querySelector(".print-text-appendix"), "actual appendix");
+    const appendix = actualChild.document.querySelector(".print-text-appendix");
+    const longArticle = appendix.querySelector('[data-source-kind="node"][data-source-id="long"]');
+    const relationArticle = appendix.querySelector('[data-source-kind="edge"][data-source-id="relation"]');
+    if (longArticle?.querySelector("h3").textContent !== fullLabel
+        || longArticle?.querySelector("p").textContent !== fullSummary
+        || relationArticle?.querySelector("p").textContent !== fullRelation
+        || appendix.querySelector('[data-source-id="short"]')
+        || appendix.querySelector('[data-source-kind="group"]')
+        || appendix.querySelector("script, wörtlich")) {
+      throw new Error("appendix text mismatch: " + JSON.stringify({
+        label: longArticle?.querySelector("h3").textContent,
+        summary: longArticle?.querySelector("p").textContent,
+        relation: relationArticle?.querySelector("p").textContent,
+        completeCardPresent: Boolean(appendix.querySelector('[data-source-id="short"]')),
+        completeGroupPresent: Boolean(appendix.querySelector('[data-source-kind="group"]')),
+      }));
+    }
+    await wait(() => actualChild.document.styleSheets.length > 0, "actual print CSS");
+    if (actualChild.getComputedStyle(appendix).display === "none") {
+      throw new Error("appendix hidden");
+    }
+    if (actualChild.getComputedStyle(longArticle).breakInside !== "avoid") {
+      throw new Error("appendix unpaginated");
+    }
+    const afterGraphMarkup = graphMarkup();
+    if (afterGraphMarkup !== sourceGraphMarkup) {
+      let pos = 0;
+      while (pos < sourceGraphMarkup.length && pos < afterGraphMarkup.length
+          && sourceGraphMarkup[pos] === afterGraphMarkup[pos]) pos++;
+      throw new Error("asynchronous print changed graph markup at " + pos
+        + ": BEFORE " + sourceGraphMarkup.slice(Math.max(0, pos - 60), pos + 160)
+        + " AFTER " + afterGraphMarkup.slice(Math.max(0, pos - 60), pos + 160));
+    }
+    if (document.querySelector("#editorFrame").getAttribute("src") !== sourceFrame) {
+      throw new Error("print replaced editor frame");
+    }
+    if (localStorage.getItem("schauwerk.native-schaubild.draft.v1") !== sourceDraft) {
+      throw new Error("print changed saved draft");
+    }
+    actualChild.document.title = "Schauwerk longtext PDF regression";
+    // Strict focus must not disclose omitted semantic content in the appendix.
+    const mutedLong = source.querySelector('[data-source-kind="node"][data-source-id="long"]');
+    const mutedRelation = source.querySelector('[data-source-kind="edge"][data-source-id="relation"]');
+    source.classList.add("is-relevance-only");
+    mutedLong.classList.add("is-muted");
+    mutedRelation.classList.add("is-muted");
+    const filteredDoc = document.implementation.createHTMLDocument("Strict print");
+    window.open = () => ({document: filteredDoc, closed: false, opener: window,
+      focus() {}, print() {}});
+    try {
+      document.querySelector('[data-export="pdf-vector"]').click();
+      await wait(() => filteredDoc.body.querySelector("svg"), "strict semantic print");
+      const filtered = filteredDoc.querySelector(".print-text-appendix");
+      if (filtered?.textContent.includes(fullSummary) || filtered?.textContent.includes(fullRelation)) {
+        throw new Error("strict focus leaked hidden text into print appendix");
+      }
+    } finally {
+      source.classList.remove("is-relevance-only");
+      mutedLong.classList.remove("is-muted");
+      mutedRelation.classList.remove("is-muted");
+    }
     document.documentElement.dataset.vectorPdfPrintRegression = "pass";
   } finally {
     window.open = originalOpen;
@@ -256,8 +401,16 @@ const wait = async (pred, label) => {
     index.write_text(markup.replace(
         "</body>", '<script type="module" src="vector-pdf-smoke.js"></script></body>'
     ))
+    class DelayedViewerHandler(_EditorRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            # Reproduce the formerly timing-dependent initialization race:
+            # the static SVG is available before its native viewer module.
+            if self.path.startswith("/native/") and self.path.endswith("/app.js"):
+                time.sleep(0.8)
+            super().do_GET()
+
     server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(_EditorRequestHandler, directory=str(output))
+        ("127.0.0.1", 0), partial(DelayedViewerHandler, directory=str(output))
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -266,7 +419,7 @@ const wait = async (pred, label) => {
         [
             chrome, "--headless=new", "--no-first-run", "--disable-gpu",
             "--disable-dev-shm-usage", "--no-sandbox",
-            "--disable-background-networking",
+            "--disable-background-networking", "--disable-popup-blocking",
             "--remote-allow-origins=http://localhost",
             "--remote-debugging-port=0", f"--user-data-dir={profile}",
             "about:blank",
@@ -332,6 +485,33 @@ const wait = async (pred, label) => {
                 time.sleep(0.1)
             else:
                 pytest.fail("Vector PDF E2E CDP timed out: " + str(outcome))
+        # Print the actual popup with Chromium's print engine. Poppler is
+        # optional in CI; when available also prove visible PDF text survival.
+        with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+            print_tab = next(
+                item for item in json.load(response)
+                if item.get("title") == "Schauwerk longtext PDF regression"
+            )
+        with connect(print_tab["webSocketDebuggerUrl"], origin="http://localhost") as ws:
+            pdf = cdp("Page.printToPDF", {"preferCSSPageSize": True, "printBackground": True})
+        pdf_path = tmp_path / "longtext.pdf"
+        pdf_path.write_bytes(base64.b64decode(pdf["data"]))
+        assert pdf_path.read_bytes().startswith(b"%PDF-")
+        if shutil.which("pdftotext"):
+            extracted = subprocess.run(
+                ["pdftotext", str(pdf_path), "-"], capture_output=True,
+                text=True, timeout=15, check=True,
+            ).stdout
+            text = " ".join(extracted.split())
+            expected_summary = (
+                "Verantwortung für nachvollziehbare Entscheidungen und die kontinuierliche "
+                "Überprüfung von fachlichen Voraussetzungen. " * 3
+                + "Abschlusssatz <wörtlich> und unverändert."
+            )
+            assert expected_summary in text
+            assert "Institutionelle Verantwortung und beteiligungsorientierte Schutzkonzepte im pädagogischen Alltag" in text
+            assert "Begründet die Entscheidung unter Berücksichtigung der institutionellen Zuständigkeit und fachlichen Abwägung" in text
+            assert len([page for page in extracted.split("\f") if page.strip()]) >= 2
     finally:
         proc.terminate()
         try:
