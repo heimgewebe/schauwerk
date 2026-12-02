@@ -307,7 +307,12 @@ const wait = async (pred, label) => {
     const sourceGraphMarkup = graphMarkup();
     const sourceFrame = document.querySelector("#editorFrame").getAttribute("src");
     const sourceDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
-    if (source.querySelector('[data-source-id="long"]').textContent.includes(fullSummary)) {
+    // SVG title/desc preserve source text but are not rendered text.
+    const longCard = source.querySelector('[data-source-id="long"]');
+    const visibleText = [...longCard.querySelectorAll("text")]
+      .map((element) => element.textContent).join(" ");
+    const compact = (value) => value.replace(/\s/gu, "");
+    if (compact(visibleText).includes(compact(fullSummary))) {
       throw new Error("long-text fixture no longer establishes truncated visible text");
     }
     let actualChild;
