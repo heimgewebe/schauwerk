@@ -39,6 +39,12 @@ _CURRENT_AI_HANDOFF_SOURCES = {
 # Only the explicitly listed historical source paths are resolved to old bytes.
 # Receipt hashes and all other file checks continue to read the actual files.
 _HISTORICAL_SOURCE_SHA256 = {
+    # Vektor-PDF long-text appendix: exact pre-change Main Git blob at
+    # 967292f0538502c5d7af8619235c8db9cde65184. Historical focus/print receipts are unchanged;
+    # current PDF output is exercised by the real Chromium print regression.
+    "tests/visual/test_standalone_editor_vector_pdf.py": (
+        "0a2089f424709eb388fd8e83d284f9cffb077f290a2e0b4eee22f6feb199213f"
+    ),
     "tests/visual/test_native_history_contract.py": (
         "179edf89a443a2b97833ac33d8790a8787ca9e6e0c2f69e7405f07fcd87a7027"
     ),

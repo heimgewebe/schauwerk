@@ -1069,6 +1069,21 @@ body.schaubild-vector-print > .print-button {
   font: 14px/1.4 system-ui, sans-serif;
   cursor: pointer;
 }
+body.schaubild-vector-print > .print-text-appendix {
+  margin: 24px auto 0;
+  max-width: 1000px;
+  font: 16px/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+body.schaubild-vector-print .print-text-appendix article {
+  margin: 0 0 16px;
+  break-inside: avoid;
+}
+body.schaubild-vector-print .print-text-appendix h3 {
+  font-size: 1.05em;
+  margin: 0 0 4px;
+}
+body.schaubild-vector-print .print-text-appendix p { margin: 0 0 6px; }
 body.schaubild-vector-print .print-tile-pages { display: none; }
 body.schaubild-vector-print-tiled > svg { display: none; }
 body.schaubild-vector-print-tiled .print-tile-pages { display: block; }
@@ -1097,6 +1112,12 @@ body.schaubild-vector-print-tiled .print-tile-page > svg {
   body.schaubild-vector-print > svg {
     break-inside: avoid;
     max-height: 270mm;
+  }
+  body.schaubild-vector-print > .print-text-appendix {
+    break-before: page;
+    margin: 0;
+    max-width: none;
+    font-size: 12pt;
   }
   body.schaubild-vector-print-tiled .print-tile-page {
     margin: 0;
@@ -3767,6 +3788,73 @@ function buildReadableA3Tiles(printDocument, vector, plan) {
   return host;
 }
 
+/** Complement only incomplete semantic text; never change the live graph. */
+function buildPrintTextAppendix(printDocument, vector, representation) {
+  if (!representation || !Array.isArray(representation.nodes)
+      || !Array.isArray(representation.edges)) return null;
+  const comparable = (value) => String(value ?? "").replace(/\s/gu, "");
+  const complete = (value, element) => comparable(value) === comparable(element?.textContent);
+  // Standard cards emit a 700-weight kind badge before the actual title;
+  // adaptive cards have only the title. Select the last matching text.
+  const textAt = (group, weight) => [...group.children].filter(
+    (element) => element.localName === "text"
+      && element.getAttribute("font-weight") === weight,
+  ).pop();
+  const strict = vector.classList.contains("is-relevance-only");
+  const groups = new Map([...vector.querySelectorAll("g[data-source-kind][data-source-id]")]
+    .filter((group) => !strict || !group.classList.contains("is-muted"))
+    .map((group) => [group.dataset.sourceKind + ":" + group.dataset.sourceId, group]));
+  const section = printDocument.createElement("section");
+  section.className = "print-text-appendix";
+  const title = printDocument.createElement("h2");
+  title.textContent = "Vollständige Texte";
+  section.appendChild(title);
+  const add = (kind, id, heading, detail) => {
+    const article = printDocument.createElement("article");
+    article.dataset.sourceKind = kind;
+    article.dataset.sourceId = id;
+    const label = printDocument.createElement("h3");
+    label.textContent = heading;
+    article.appendChild(label);
+    if (detail) {
+      const paragraph = printDocument.createElement("p");
+      paragraph.textContent = detail;
+      article.appendChild(paragraph);
+    }
+    section.appendChild(article);
+  };
+  if (!complete(representation.title, textAt(vector, "750"))
+      || !complete(representation.purpose, textAt(vector, "400"))) {
+    add("document", representation.id, representation.title, representation.purpose);
+  }
+  for (const item of representation.groups || []) {
+    const group = groups.get("group:" + item.id);
+    if (group && !complete(item.label, textAt(group, "600"))) {
+      add("group", item.id, "Gruppe: " + item.label, "");
+    }
+  }
+  const visibleLabels = new Map();
+  for (const item of representation.nodes) {
+    const group = groups.get("node:" + item.id);
+    if (!group) continue;
+    visibleLabels.set(item.id, item.label);
+    if (group.hasAttribute("data-text-overflow")
+        || !complete(item.label, textAt(group, "700"))
+        || !complete(item.summary, textAt(group, "400"))) {
+      add("node", item.id, item.label, item.summary);
+    }
+  }
+  for (const item of representation.edges) {
+    const group = groups.get("edge:" + item.id);
+    if (!group || (!group.hasAttribute("data-text-overflow")
+        && complete(item.label, textAt(group, "600")))) continue;
+    add("edge", item.id,
+      (visibleLabels.get(item.from) || item.from) + " → "
+        + (visibleLabels.get(item.to) || item.to), item.label);
+  }
+  return section.children.length > 1 ? section : null;
+}
+
 /** Print the live native SVG as vectors; no JPEG embedding or server dependency. */
 function printNativeVectorPdf() {
   if (activeEngine !== "native") {
@@ -3844,6 +3932,10 @@ function printNativeVectorPdf() {
   svg.setAttribute("width", "100%");
   svg.removeAttribute("height");
   printDocument.body.appendChild(svg);
+  // Bind the appendix to the successfully rendered semantic source, not a
+  // pending content edit or the independent JSON Canvas document.
+  const appendix = buildPrintTextAppendix(printDocument, svg, renderedRepresentation);
+  if (appendix) printDocument.body.appendChild(appendix);
   const readablePlan = planReadableA3Tiles(svg);
   if (readablePlan) {
     const pageCount = readablePlan.rows * readablePlan.columns;
@@ -3856,7 +3948,9 @@ function printNativeVectorPdf() {
     readablePrint.textContent = "A3-Lesefassung (" + pageCount + " Seiten)";
     readablePrint.addEventListener("click", () => {
       if (!printDocument.body.querySelector(".print-tile-pages")) {
-        printDocument.body.appendChild(buildReadableA3Tiles(printDocument, svg, readablePlan));
+        printDocument.body.insertBefore(
+          buildReadableA3Tiles(printDocument, svg, readablePlan), appendix,
+        );
       }
       printDocument.body.classList.add("schaubild-vector-print-tiled");
       try {
@@ -3867,6 +3961,9 @@ function printNativeVectorPdf() {
       }
     });
     printDocument.body.insertBefore(readablePrint, svg);
+  }
+  if (appendix) {
+    instruction.textContent += " Abgekürzte Inhalte stehen vollständig im Textanhang.";
   }
   const stylesheet = printDocument.createElement("link");
   stylesheet.rel = "stylesheet";
