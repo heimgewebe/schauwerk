@@ -3796,9 +3796,9 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
   const complete = (value, element) => comparable(value) === comparable(element?.textContent);
   // Standard cards emit a 700-weight kind badge before the actual title;
   // adaptive cards have only the title. Select the last matching text.
-  const textAt = (group, weight) => [...group.children].filter(
+  const textAt = (group, weight = null) => [...group.children].filter(
     (element) => element.localName === "text"
-      && element.getAttribute("font-weight") === weight,
+      && (weight === null || element.getAttribute("font-weight") === weight),
   ).pop();
   const strict = vector.classList.contains("is-relevance-only");
   const groups = new Map([...vector.querySelectorAll("g[data-source-kind][data-source-id]")]
@@ -3829,7 +3829,8 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
   }
   for (const item of representation.groups || []) {
     const group = groups.get("group:" + item.id);
-    if (group && !complete(item.label, textAt(group, "600"))) {
+    // Both renderers emit a single direct caption; their font weights differ.
+    if (group && !complete(item.label, textAt(group))) {
       add("group", item.id, "Gruppe: " + item.label, "");
     }
   }
@@ -3847,7 +3848,7 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
   for (const item of representation.edges) {
     const group = groups.get("edge:" + item.id);
     if (!group || (!group.hasAttribute("data-text-overflow")
-        && complete(item.label, textAt(group, "600")))) continue;
+        && complete(item.label, textAt(group)))) continue;
     add("edge", item.id,
       (visibleLabels.get(item.from) || item.from) + " → "
         + (visibleLabels.get(item.to) || item.to), item.label);

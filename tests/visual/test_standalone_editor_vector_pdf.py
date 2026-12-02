@@ -265,10 +265,10 @@ const wait = async (pred, label) => {
     const representation = {
       schema_version: "schauwerk-representation-input.v1",
       id: "print_longtext", title: "Langtextprüfung", purpose: "Vollständige Druckfassung",
-      intent: "knowledge_map", groups: [],
+      intent: "knowledge_map", groups: [{id: "theme", label: "Kurze Gruppe"}],
       nodes: [
         {id: "long", kind: "concept", label: fullLabel, summary: fullSummary},
-        {id: "short", kind: "concept", label: "Entscheidung", summary: "Folgen"}
+        {id: "short", kind: "concept", group: "theme", label: "Entscheidung", summary: "Folgen"}
       ],
       edges: [{id: "relation", from: "long", to: "short", kind: "association", label: fullRelation}],
       requirements: {}, requested_formats: []
@@ -279,7 +279,21 @@ const wait = async (pred, label) => {
     await wait(() => !document.querySelector("#workspace").hidden
       && currentSvg()?.querySelector('[data-source-id="long"]'), "semantic graph");
     const source = currentSvg();
+    const groupCaption = source.querySelector('[data-source-kind="group"][data-source-id="theme"] > text');
+    if (groupCaption?.textContent.trim() !== "Kurze Gruppe") {
+      throw new Error("complete standard group caption missing");
+    }
+    // Auto-fit can legitimately resize invisible edge hit targets when the
+    // print tab opens or the host toolbar wraps. Keep the synchronous full
+    // markup check and compare the persistent graph after asynchronous print.
+    const graphMarkup = () => {
+      const clone = source.cloneNode(true);
+      clone.classList.remove("is-compact-overview");
+      clone.querySelectorAll("path.native-edge-hit").forEach((path) => path.removeAttribute("stroke-width"));
+      return clone.outerHTML;
+    };
     const sourceMarkup = source.outerHTML;
+    const sourceGraphMarkup = graphMarkup();
     const sourceFrame = document.querySelector("#editorFrame").getAttribute("src");
     const sourceDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
     if (source.querySelector('[data-source-id="long"]').textContent.includes(fullSummary)) {
@@ -292,6 +306,7 @@ const wait = async (pred, label) => {
       return actualChild;
     };
     document.querySelector('[data-export="pdf-vector"]').click();
+    if (source.outerHTML !== sourceMarkup) throw new Error("synchronous export mutated source SVG");
     await wait(() => actualChild?.document.querySelector(".print-text-appendix"), "actual appendix");
     const appendix = actualChild.document.querySelector(".print-text-appendix");
     const longArticle = appendix.querySelector('[data-source-kind="node"][data-source-id="long"]');
@@ -300,21 +315,31 @@ const wait = async (pred, label) => {
         || longArticle?.querySelector("p").textContent !== fullSummary
         || relationArticle?.querySelector("p").textContent !== fullRelation
         || appendix.querySelector('[data-source-id="short"]')
+        || appendix.querySelector('[data-source-kind="group"]')
         || appendix.querySelector("script, wörtlich")) {
       throw new Error("appendix text mismatch: " + JSON.stringify({
         label: longArticle?.querySelector("h3").textContent,
         summary: longArticle?.querySelector("p").textContent,
         relation: relationArticle?.querySelector("p").textContent,
         completeCardPresent: Boolean(appendix.querySelector('[data-source-id="short"]')),
+        completeGroupPresent: Boolean(appendix.querySelector('[data-source-kind="group"]')),
       }));
     }
     await wait(() => actualChild.document.styleSheets.length > 0, "actual print CSS");
-    if (actualChild.getComputedStyle(appendix).display === "none"
-        || actualChild.getComputedStyle(longArticle).breakInside !== "avoid"
-        || source.outerHTML !== sourceMarkup
-        || document.querySelector("#editorFrame").getAttribute("src") !== sourceFrame
-        || localStorage.getItem("schauwerk.native-schaubild.draft.v1") !== sourceDraft) {
-      throw new Error("appendix hidden, unpaginated or changed source state");
+    if (actualChild.getComputedStyle(appendix).display === "none") {
+      throw new Error("appendix hidden");
+    }
+    if (actualChild.getComputedStyle(longArticle).breakInside !== "avoid") {
+      throw new Error("appendix unpaginated");
+    }
+    if (graphMarkup() !== sourceGraphMarkup) {
+      throw new Error("asynchronous print changed graph markup");
+    }
+    if (document.querySelector("#editorFrame").getAttribute("src") !== sourceFrame) {
+      throw new Error("print replaced editor frame");
+    }
+    if (localStorage.getItem("schauwerk.native-schaubild.draft.v1") !== sourceDraft) {
+      throw new Error("print changed saved draft");
     }
     actualChild.document.title = "Schauwerk longtext PDF regression";
     // Strict focus must not disclose omitted semantic content in the appendix.
