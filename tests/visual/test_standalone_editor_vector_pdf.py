@@ -127,6 +127,9 @@ const wait = async (pred, label) => {
   const frame = document.querySelector("#editorFrame");
   await wait(() => frame.contentDocument?.querySelector("#nativeViewport")
     && !document.querySelector("#workspace").hidden, "native viewport");
+  // The SVG arrives before its JavaScript and the hosted history handshake.
+  await wait(() => frame.contentDocument?.readyState === "complete"
+    && !frame.inert && frame.contentDocument?.querySelector("path.native-edge-hit"), "initial canvas ready");
   const previousFrame = frame.getAttribute("src");
   const previousDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
   const previousUndo = document.querySelector("#nativeUndoButton").disabled;
@@ -278,6 +281,14 @@ const wait = async (pred, label) => {
     const currentSvg = () => document.querySelector("#editorFrame").contentDocument?.querySelector("#nativeDiagram");
     await wait(() => !document.querySelector("#workspace").hidden
       && currentSvg()?.querySelector('[data-source-id="long"]'), "semantic graph");
+    // This semantic fixture has no saved layout and announces its initial fit.
+    // Wait for the actual module/fit, not merely the already parsed static SVG.
+    await wait(() => {
+      const doc = document.querySelector("#editorFrame").contentDocument;
+      return doc?.readyState === "complete"
+        && doc.querySelector("path.native-edge-hit")
+        && doc.querySelector("#status")?.textContent.startsWith("Ansicht angepasst");
+    }, "semantic viewer initialized");
     const source = currentSvg();
     const groupCaption = source.querySelector('[data-source-kind="group"][data-source-id="theme"] > text');
     if (groupCaption?.textContent.trim() !== "Kurze Gruppe") {
@@ -332,8 +343,14 @@ const wait = async (pred, label) => {
     if (actualChild.getComputedStyle(longArticle).breakInside !== "avoid") {
       throw new Error("appendix unpaginated");
     }
-    if (graphMarkup() !== sourceGraphMarkup) {
-      throw new Error("asynchronous print changed graph markup");
+    const afterGraphMarkup = graphMarkup();
+    if (afterGraphMarkup !== sourceGraphMarkup) {
+      let pos = 0;
+      while (pos < sourceGraphMarkup.length && pos < afterGraphMarkup.length
+          && sourceGraphMarkup[pos] === afterGraphMarkup[pos]) pos++;
+      throw new Error("asynchronous print changed graph markup at " + pos
+        + ": BEFORE " + sourceGraphMarkup.slice(Math.max(0, pos - 60), pos + 160)
+        + " AFTER " + afterGraphMarkup.slice(Math.max(0, pos - 60), pos + 160));
     }
     if (document.querySelector("#editorFrame").getAttribute("src") !== sourceFrame) {
       throw new Error("print replaced editor frame");
@@ -379,8 +396,16 @@ const wait = async (pred, label) => {
     index.write_text(markup.replace(
         "</body>", '<script type="module" src="vector-pdf-smoke.js"></script></body>'
     ))
+    class DelayedViewerHandler(_EditorRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            # Reproduce the formerly timing-dependent initialization race:
+            # the static SVG is available before its native viewer module.
+            if self.path.startswith("/native/") and self.path.endswith("/app.js"):
+                time.sleep(0.8)
+            super().do_GET()
+
     server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(_EditorRequestHandler, directory=str(output))
+        ("127.0.0.1", 0), partial(DelayedViewerHandler, directory=str(output))
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
