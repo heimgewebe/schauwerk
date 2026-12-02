@@ -112,3 +112,116 @@ def test_knowledge_map_card_and_group_clip_keep_glyph_ascenders():
         assert float(clip.attrib["y"]) + float(clip.attrib["height"]) == float(
             card.attrib["y"]
         ) + 50
+
+def _long_text_model():
+    model = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    model.update(
+        intent="knowledge_map",
+        groups=[],
+        nodes=[
+            {
+                "id": "a",
+                "kind": "concept",
+                "label": (
+                    "Institutionelle Verantwortung und beteiligungsorientierte "
+                    "Schutzkonzepte im pädagogischen Alltag"
+                ),
+                "summary": (
+                    "Verantwortung für nachvollziehbare Entscheidungen und die "
+                    "kontinuierliche Überprüfung von fachlichen Voraussetzungen. " * 4
+                ).strip(),
+            },
+            {"id": "b", "kind": "concept", "label": "Entscheidung",
+             "summary": "Folgen und Alternativen"},
+        ],
+        edges=[{
+            "id": "e", "from": "a", "to": "b", "kind": "association",
+            "label": (
+                "Begründet die Entscheidung unter Berücksichtigung der "
+                "institutionellen Zuständigkeit und fachlichen Abwägung"
+            ),
+        }],
+    )
+    return model
+
+
+def test_standard_long_text_projection_retains_source_text_and_marks_overflow():
+    from schauwerk.visual.representation import validate_representation_input
+
+    for intent in ("knowledge_map", "process", "narrative"):
+        model = _long_text_model()
+        model["intent"] = intent
+        validate_representation_input(model)
+        root = ET.fromstring(render_native_diagram(model))
+        by_id = {g.get("data-source-id"): g for g in root.iter()
+                 if g.get("data-source-kind") in ("node", "edge")}
+        assert by_id["a"].get("data-text-overflow") == "label summary"
+        assert by_id["a"].findtext(SVG + "title") == model["nodes"][0]["label"]
+        assert by_id["a"].findtext(SVG + "desc") == model["nodes"][0]["summary"]
+        assert by_id["e"].get("data-text-overflow") == "label"
+        assert by_id["e"].findtext(SVG + "title") == model["edges"][0]["label"]
+        assert by_id["b"].get("data-text-overflow") is None
+
+
+def test_adaptive_long_text_layout_retains_all_visible_words():
+    from schauwerk.visual.native_diagram import render_adaptive_knowledge_map
+
+    model = _long_text_model()
+    svg = render_adaptive_knowledge_map(model)
+    root = ET.fromstring(svg)
+    assert root.get("data-layout") == "adaptive-preview"
+    by_id = {g.get("data-source-id"): g for g in root.iter()
+             if g.get("data-source-kind") in ("node", "edge")}
+    assert set(by_id) == {"a", "b", "e"}
+    for node in model["nodes"]:
+        texts = by_id[node["id"]].findall(SVG + "text")
+        assert " ".join(span.text for span in texts[0].findall(SVG + "tspan")) == node["label"]
+        assert " ".join(span.text for span in texts[1].findall(SVG + "tspan")) == node["summary"]
+    assert " ".join(_visible_lines(by_id["e"])) == model["edges"][0]["label"]
+    assert svg == render_adaptive_knowledge_map(model)
+
+
+def test_adaptive_long_text_layout_fits_real_browser_geometry(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from schauwerk.visual.native_diagram import render_adaptive_knowledge_map
+
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if chrome is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("Chrome required for real long-text geometry")
+        pytest.skip("Chrome unavailable")
+    svg = render_adaptive_knowledge_map(_long_text_model())
+    page = tmp_path / "long.html"
+    page.write_text("<html><body>" + svg + """
+<script>
+const svg=document.querySelector("svg"), view=svg.viewBox.baseVal;
+const boxes=[];
+const issues=[];
+for (const g of svg.querySelectorAll('[data-source-kind="node"],[data-source-kind="edge"]')) {
+ const box=g.querySelector(":scope > rect").getBBox();
+ const inside=(a,b)=>a.x>=b.x-.1 && a.y>=b.y-.1 &&
+   a.x+a.width<=b.x+b.width+.1 && a.y+a.height<=b.y+b.height+.1;
+ if(!inside(box,view)) issues.push(g.dataset.sourceId+" outside");
+ for(const t of g.querySelectorAll("text"))
+   if(!inside(t.getBBox(),box)) issues.push(g.dataset.sourceId+" text outside");
+ for(const [id,b] of boxes)
+   if(Math.min(box.x+box.width,b.x+b.width)-Math.max(box.x,b.x)>2 &&
+      Math.min(box.y+box.height,b.y+b.height)-Math.max(box.y,b.y)>2)
+     issues.push(g.dataset.sourceId+" overlaps "+id);
+ boxes.push([g.dataset.sourceId,box]);
+}
+document.documentElement.dataset.longTextAudit=issues.length ? issues.join("; ") : "pass";
+</script></body></html>""", encoding="utf-8")
+    result = subprocess.run(
+        [chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--disable-background-networking",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert 'data-long-text-audit="pass"' in result.stdout, result.stdout[-3000:]

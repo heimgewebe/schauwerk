@@ -354,6 +354,13 @@ def _whole_word_lines(value: str, *, size: int, max_width: float) -> list[str]:
     return lines
 
 
+def _text_projection_complete(value: str, lines: Sequence[str]) -> bool:
+    """Compare content independently of line wrapping and whitespace."""
+    return "".join(value.split()) == "".join(
+        character for line in lines for character in line if not character.isspace()
+    )
+
+
 def _word_lines_fit(
     lines: Sequence[str], *, size: int, max_width: float, limit: int,
 ) -> bool:
@@ -4171,10 +4178,14 @@ def _render_edge(
     source_id_xml = _xml_escape(source_id)
     kind_xml = _xml_escape(kind)
     clip_id = f"native-clip-edge-{source_id}"
+    overflow = (
+        '' if _text_projection_complete(str(edge["label"]), label_lines)
+        else ' data-text-overflow="label"'
+    )
     lines = [
         f'<g id="native-edge-{source_id_xml}" data-source-kind="edge" '
         f'data-source-id="{source_id_xml}" data-kind="{kind_xml}" '
-        f'data-route="{route}">',
+        f'data-route="{route}"{overflow}>',
         _clip_definition(
             clip_id,
             x=label_x - label_width / 2 + clip_padding,
@@ -4370,9 +4381,19 @@ def _render_node(
     source_id_xml = _xml_escape(source_id)
     kind_xml = _xml_escape(kind)
     clip_id = f"native-clip-node-{source_id}"
+    overflow_fields = [
+        field for field, projected in (
+            ("label", label_lines), ("summary", summary_lines),
+        )
+        if not _text_projection_complete(str(node[field]), projected)
+    ]
+    overflow = (
+        f' data-text-overflow="{" ".join(overflow_fields)}"'
+        if overflow_fields else ""
+    )
     lines = [
         f'<g id="native-node-{source_id_xml}" data-source-kind="node" '
-        f'data-source-id="{source_id_xml}" data-kind="{kind_xml}">',
+        f'data-source-id="{source_id_xml}" data-kind="{kind_xml}"{overflow}>',
         _clip_definition(
             clip_id,
             x=x + 18,
@@ -4384,6 +4405,10 @@ def _render_node(
             height=_NODE_HEIGHT - (30 if intent == "knowledge_map" else 34),
         ),
         f"<title>{_xml_escape(str(node['label']))}</title>",
+        *(
+            [f"<desc>{_xml_escape(str(node['summary']))}</desc>"]
+            if "summary" in overflow_fields else []
+        ),
         f'<rect x="{x}" y="{y}" width="{node_width}" height="{_NODE_HEIGHT}" '
         f'rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
         _badge(kind, x, y, stroke),
@@ -4546,6 +4571,31 @@ def render_adaptive_knowledge_map(
     if len(model["nodes"]) > 32 or len(model["edges"]) > 48:
         raise AdaptivePreviewUnavailable("adaptive preview exceeds experimental budget")
     plans = {n["id"]: _adaptive_card(n) for n in model["nodes"]}
+    label_plans = {}
+    recovered_label_sizes = []
+    for edge in model["edges"]:
+        check_budget()
+        label_width = max(100, math.ceil(max(
+            _adaptive_text_width(word, size=15)
+            for word in str(edge["label"]).split()
+        )) + 20)
+        original_width = label_width
+        label_lines = tuple(_adaptive_lines(
+            str(edge["label"]), size=15, available=label_width-20,
+        ))
+        # Only widen labels whose original plan exceeds the line limit.
+        # The existing width cap and full-text requirement still apply.
+        while len(label_lines) > 8 and label_width < 440:
+            label_width = min(440, label_width + 40)
+            label_lines = tuple(_adaptive_lines(
+                str(edge["label"]), size=15, available=label_width-20,
+            ))
+        if label_width > 440 or len(label_lines) > 8:
+            raise AdaptivePreviewUnavailable("adaptive preview: label exceeds text budget")
+        label_height = 26 + 17 * (len(label_lines)-1)
+        label_plans[edge["id"]] = (label_width, label_height, label_lines)
+        if label_width != original_width:
+            recovered_label_sizes.append((label_width, label_height))
     by_group = defaultdict(list)
     for node in model["nodes"]:
         by_group[node["group"]].append(node)
@@ -4577,6 +4627,11 @@ def render_adaptive_knowledge_map(
     groups = []
     x = 48
     gap, row_gap = 280, 144
+    if recovered_label_sizes:
+        # A recovered label must also fit in the reserved corridors.
+        # Include the 26px clearance on each side of its rectangle.
+        gap = max(gap, max(w for w, _ in recovered_label_sizes) + 56)
+        row_gap = max(row_gap, max(h for _, h in recovered_label_sizes) + 56)
 
     column_widths = [
         max([plans[n["id"]].width for n in members] + [160]) + 36
@@ -4656,16 +4711,7 @@ def render_adaptive_knowledge_map(
         sid, tid, eid = edge["from"], edge["to"], edge["id"]
         source, target = lookup[sid], lookup[tid]
         sc, tc = center(source), center(target)
-        label_width = max(100, math.ceil(max(
-            _adaptive_text_width(word, size=15)
-            for word in str(edge["label"]).split()
-        )) + 20)
-        label_lines = tuple(_adaptive_lines(
-            str(edge["label"]), size=15, available=label_width-20,
-        ))
-        if label_width > 440 or len(label_lines) > 8:
-            raise AdaptivePreviewUnavailable("adaptive preview: label exceeds text budget")
-        label_height = 26 + 17 * (len(label_lines)-1)
+        label_width, label_height, label_lines = label_plans[eid]
         mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
         xs = {mid[0], sc[0], tc[0]}
         ys = {mid[1], sc[1], tc[1]}
@@ -11501,9 +11547,13 @@ def render_native_diagram(
             for edge in model["edges"]
             if str(edge["kind"]) != "feedback"
         }
+        # A fixed four-relocation budget leaves actual label collisions in
+        # medium-dense maps (e.g. 45 edges). Scale successful relocations
+        # modestly with graph size, retaining a hard cap for dense inputs.
+        relocation_budget = max(4, min(12, math.ceil(len(paint_edges) / 8)))
         adjusted = 0
         for edge_id in sorted(movable):
-            if adjusted >= 4:
+            if adjusted >= relocation_budget:
                 break
             own_path, old_box = label_layout[edge_id]
             blocked_by_peer_label = any(
