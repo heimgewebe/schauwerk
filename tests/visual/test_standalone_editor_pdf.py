@@ -52,13 +52,15 @@ def test_pdf_jpeg_blob_layout_and_xref(tmp_path: Path) -> None:
     jpeg64 = base64.b64encode(image_buffer.getvalue()).decode("ascii")
 
     code = """
-import { jpegToPdfBlob } from __MODULE__;
+import { jpegToPdfBlob, pdfPageGeometry } from __MODULE__;
 const jpeg = Uint8Array.from(Buffer.from(__JPEG__, "base64"));
-for (const [w, h, media] of [
-  [1800, 900, "/MediaBox [0 0 1190.55 841.89]"],
-  [900, 1800, "/MediaBox [0 0 841.89 1190.55]"]
+for (const [w, h, media, options] of [
+  [1800, 900, "/MediaBox [0 0 841.89 595.28]", {}],
+  [900, 1800, "/MediaBox [0 0 595.28 841.89]", {}],
+  [1800, 900, "/MediaBox [0 0 1190.55 841.89]", {size: "A3"}],
+  [900, 1800, "/MediaBox [0 0 841.89 1190.55]", {size: "A3", marginMm: 0}]
 ]) {
-  const blob = jpegToPdfBlob(jpeg, w, h);
+  const blob = jpegToPdfBlob(jpeg, w, h, options);
   if (blob.type !== "application/pdf") throw new Error("wrong MIME");
   const data = Buffer.from(await blob.arrayBuffer());
   const text = data.toString("latin1");
@@ -80,6 +82,23 @@ for (const [w, h, media] of [
     if (!text.startsWith(n + " 0 obj\\n", offset))
       throw new Error("wrong cross-reference offset: " + n);
   }
+}
+const compact = pdfPageGeometry(1800, 900);
+const digital = pdfPageGeometry(1800, 900, {marginMm: 0});
+if (compact.margin !== 14.17 || digital.margin !== 0
+    || digital.contentWidth <= compact.contentWidth
+    || digital.contentHeight <= compact.contentHeight)
+  throw new Error("physical margin not applied");
+const square = Uint8Array.from(Buffer.from(__JPEG__, "base64"));
+for (const marginMm of [0, 5]) {
+  const geometry = pdfPageGeometry(297, 210, {marginMm});
+  const blob = jpegToPdfBlob(square, 297, 210, {marginMm});
+  const text = Buffer.from(await blob.arrayBuffer()).toString("latin1");
+  const matrix = /q\\n([\\d.]+) 0 0 ([\\d.]+) ([\\d.]+) ([\\d.]+) cm/.exec(text);
+  if (!matrix || Number(matrix[3]) < geometry.margin - .02
+      || Number(matrix[4]) < geometry.margin - .02
+      || Math.abs(Number(matrix[1]) / Number(matrix[2]) - 297 / 210) > .001)
+    throw Error("image was clipped or distorted");
 }
 for (const invalid of [
   () => jpegToPdfBlob(Uint8Array.from([0, 1, 2, 3]), 4, 2),
