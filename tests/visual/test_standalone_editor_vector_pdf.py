@@ -141,12 +141,45 @@ const wait = async (pred, label) => {
   await new Promise((done) => setTimeout(done, 150));
   document.querySelector("#sourceInput").value = JSON.stringify(input);
   document.querySelector("#openPasteButton").click();
-  const frame = document.querySelector("#editorFrame");
+  let frame = document.querySelector("#editorFrame");
   await wait(() => frame.contentDocument?.querySelector("#nativeViewport")
     && !document.querySelector("#workspace").hidden, "native viewport");
   // The SVG arrives before its JavaScript and the hosted history handshake.
   await wait(() => frame.contentDocument?.readyState === "complete"
     && !frame.inert && frame.contentDocument?.querySelector("path.native-edge-hit"), "initial canvas ready");
+  // Exercise the real host, server renderer, persisted source and undo.
+  const fontSelector = frame.contentDocument.querySelector("#canvasFontSize");
+  if (!fontSelector || fontSelector.disabled || fontSelector.value !== "16"
+      || fontSelector.closest("#canvasTypography").hidden)
+    throw new Error("native Canvas font control unavailable");
+  const originalNode = frame.contentDocument.querySelector('[data-source-id="start"] > rect');
+  const originalGeometry = ["x", "y", "width", "height"].map(key => originalNode.getAttribute(key));
+  const initialFontFrame = frame;
+  fontSelector.value = "24";
+  fontSelector.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  await wait(() => {
+    frame = document.querySelector("#editorFrame");
+    return frame !== initialFontFrame && !frame.inert
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "24"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "24"
+      && !document.querySelector("#nativeUndoButton").disabled;
+  }, "native typography rerender");
+  const resizedNode = frame.contentDocument.querySelector('[data-source-id="start"] > rect');
+  const resizedGeometry = ["x", "y", "width", "height"].map(key => resizedNode.getAttribute(key));
+  if (JSON.stringify(originalGeometry) !== JSON.stringify(resizedGeometry)
+      || frame.contentDocument.querySelector('[data-source-id="flow"] > text')?.getAttribute("font-size") !== "22"
+      || !localStorage.getItem("schauwerk.native-schaubild.draft.v1")?.includes('"fontSize":24'))
+    throw new Error("typography changed geometry or was not saved");
+  const changedFontFrame = frame;
+  document.querySelector("#nativeUndoButton").click();
+  await wait(() => {
+    frame = document.querySelector("#editorFrame");
+    return frame !== changedFontFrame && !frame.inert
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "16"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "16"
+      && !document.querySelector("#nativeRedoButton").disabled;
+  }, "native typography undo");
+  const sourceBounds = frame.contentDocument.querySelector("#nativeDiagram").getAttribute("viewBox");
   const previousFrame = frame.getAttribute("src");
   const previousDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
   const previousUndo = document.querySelector("#nativeUndoButton").disabled;
@@ -173,6 +206,12 @@ const wait = async (pred, label) => {
       throw new Error("JSON Canvas unexpectedly received semantic appendix");
     }
     const svg = childDoc.body.querySelector("svg");
+    const originalBounds = sourceBounds.split(/\s+/).map(Number);
+    const compactBounds = svg.getAttribute("viewBox").split(/\s+/).map(Number);
+    if (!(compactBounds[2] < originalBounds[2] && compactBounds[3] < originalBounds[3])
+        || frame.contentDocument.querySelector("#nativeDiagram").getAttribute("viewBox") !== sourceBounds) {
+      throw new Error("export did not remove the editor-only margin without mutating the source");
+    }
     if (svg.namespaceURI !== "http://www.w3.org/2000/svg"
         || svg.querySelector("image, script, foreignObject")
         || !svg.querySelector("rect")
@@ -516,6 +555,17 @@ const wait = async (pred, label) => {
         pdf_path = tmp_path / "longtext.pdf"
         pdf_path.write_bytes(base64.b64decode(pdf["data"]))
         assert pdf_path.read_bytes().startswith(b"%PDF-")
+        if shutil.which("pdfinfo"):
+            info = subprocess.run(
+                ["pdfinfo", str(pdf_path)], capture_output=True,
+                text=True, timeout=15, check=True,
+            ).stdout
+            page_size = next(line for line in info.splitlines() if line.startswith("Page size:"))
+            dimensions = page_size.split(":", 1)[1].split()
+            # Chromium can round CSS paper dimensions slightly.
+            assert sorted([float(dimensions[0]), float(dimensions[2])]) == pytest.approx(
+                [595.28, 841.89], abs=2
+            )
         if shutil.which("pdftotext"):
             extracted = subprocess.run(
                 ["pdftotext", str(pdf_path), "-"], capture_output=True,

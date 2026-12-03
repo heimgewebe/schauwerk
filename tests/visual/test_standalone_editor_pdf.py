@@ -190,7 +190,7 @@ const wait = async (predicate, label) => {
     if (!prefix.startsWith("%PDF-1.4")) throw new Error("PDF header missing");
     const contents = new TextDecoder("latin1").decode(bytes);
     if (!contents.includes("/Type /Page ")
-        || !contents.includes("/MediaBox [0 0")
+        || !/\/MediaBox \[0 0 (841\.89 595\.28|595\.28 841\.89)\]/.test(contents)
         || !contents.includes("/Count 1")
         || !contents.includes("/Filter /DCTDecode")) {
       throw new Error("PDF page/image stream missing");

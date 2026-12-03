@@ -407,6 +407,38 @@ def test_native_document_renderer_uses_canvas_bounds_and_edge_endpoints() -> Non
 
 
 
+@pytest.mark.parametrize("size", [12, 14, 16, 18, 20, 24])
+def test_canvas_font_size_reflows_labels_without_geometry_mutation(size: int) -> None:
+    canvas = {
+        "nodes": [
+            {"id": "a", "type": "text", "x": -60, "y": 100,
+             "width": 300, "height": 140, "text": "Start"},
+            {"id": "b", "type": "text", "x": 450, "y": 100,
+             "width": 300, "height": 140, "text": "Ziel"},
+        ],
+        "edges": [{"id": "e", "fromNode": "a", "toNode": "b", "label": "Verbindung"}],
+        "schauwerk": {"fontSize": size, "edgeRouting": "smart", "extra": "keep"},
+    }
+    document = json_canvas_to_editing_document(canvas)
+    assert editing_document_to_json_canvas(document) == canvas
+    root = ET.fromstring(render_native_editing_document(document))
+    node = root.find(f".//{SVG_NS}g[@data-source-id='a']")
+    assert node is not None
+    assert node.find(f"{SVG_NS}rect").get("x") == "-60"
+    assert node.find(f"{SVG_NS}rect").get("width") == "300"
+    assert node.find(f"{SVG_NS}text").get("font-size") == str(size)
+    edge = root.find(f".//{SVG_NS}g[@data-source-id='e']")
+    assert edge is not None
+    assert edge.find(f"{SVG_NS}text").get("font-size") == str(size - 2)
+    assert int(edge.find(f"{SVG_NS}rect").get("height")) == size + 12
+
+
+@pytest.mark.parametrize("value", [True, "20", 20.0, 0, 13, 100])
+def test_canvas_font_size_invalid_value_rejected(value: object) -> None:
+    with pytest.raises(NativeDocumentError, match="schauwerk.fontSize"):
+        validate_json_canvas({"schauwerk": {"fontSize": value}})
+
+
 def test_native_document_source_arrow_uses_start_aware_marker_direction() -> None:
     source = copy.deepcopy(_canvas())
     source["edges"][0]["fromEnd"] = "arrow"

@@ -3522,7 +3522,76 @@ function nativeCanvasDiffersFromRendered(canvas) {
   );
 }
 
-function serializeNativeFrameSvg({ stripInputDigest = false, preserveRelationView = false } = {}) {
+/** Bound an export copy to the painted native diagram, not the editor's pan reserve.
+ * Keep the original bounds when live geometry cannot be measured reliably.
+ */
+function compactNativeExportViewBox(svg, clone) {
+  try {
+    if (svg.getAttribute("data-renderer") !== "schauwerk-native-diagram-v1") return;
+    const original = svg.viewBox.baseVal;
+    const { x, y, width, height } = original;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+    // The viewer updates all three attributes together. A partially updated
+    // extent is not an authoritative basis for cropping.
+    if (Number(svg.getAttribute("width")) !== width
+        || Number(svg.getAttribute("height")) !== height) return;
+    const rootMatrix = svg.getScreenCTM();
+    if (!rootMatrix) return;
+    const inverse = rootMatrix.inverse();
+    const strict = clone.classList.contains("is-relevance-only");
+    const ignored = new Set(["title", "desc", "defs", "clipPath", "metadata"]);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const element of svg.children) {
+      if (ignored.has(element.localName)
+          || element.hasAttribute("data-connection-handles")
+          || (strict && element.matches("[data-source-kind].is-muted"))) continue;
+      // The canonical semantic renderer has a page-filling backdrop.
+      // It is retained in the copy, but must not define content bounds.
+      if (element.localName === "rect" && !element.hasAttribute("data-source-kind")
+          && !element.hasAttribute("stroke") && !element.hasAttribute("transform")
+          && !element.hasAttribute("filter") && element.getAttribute("fill") === "#f8fafc"
+          && Number(element.getAttribute("x") || 0) === 0
+          && Number(element.getAttribute("y") || 0) === 0
+          && Number(element.getAttribute("width")) === width
+          && Number(element.getAttribute("height")) === height && x === 0 && y === 0) continue;
+      if (typeof element.getBBox !== "function" || element.querySelector("[filter], [mask]")
+          || element.hasAttribute("filter") || element.hasAttribute("mask")) return;
+      const matrix = element.getScreenCTM();
+      if (!matrix) return;
+      const local = inverse.multiply(matrix);
+      const box = element.getBBox();
+      if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) return;
+      if (box.width === 0 && box.height === 0) continue;
+      for (const px of [box.x, box.x + box.width]) {
+        for (const py of [box.y, box.y + box.height]) {
+          const tx = local.a * px + local.c * py + local.e;
+          const ty = local.b * px + local.d * py + local.f;
+          if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
+          minX = Math.min(minX, tx); minY = Math.min(minY, ty);
+          maxX = Math.max(maxX, tx); maxY = Math.max(maxY, ty);
+        }
+      }
+    }
+    if (![minX, minY, maxX, maxY].every(Number.isFinite)) return;
+    // SVG getBBox does not reliably include marker/stroke extents in Safari.
+    // 24 user units retain the renderer's bounded arrowheads and strokes.
+    const inset = 24;
+    const left = Math.max(x, Math.floor(minX - inset));
+    const top = Math.max(y, Math.floor(minY - inset));
+    const right = Math.min(x + width, Math.ceil(maxX + inset));
+    const bottom = Math.min(y + height, Math.ceil(maxY + inset));
+    if (!(right > left && bottom > top)) return;
+    const w = right - left, h = bottom - top;
+    if (w >= width && h >= height) return;
+    clone.setAttribute("viewBox", [left, top, w, h].join(" "));
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+  } catch (_) {
+    // Unknown or detached geometry: keep the complete original export.
+  }
+}
+
+function serializeNativeFrameSvg({ stripInputDigest = false, preserveRelationView = false, compact = false } = {}) {
   try {
     const svg = elements.frame.contentDocument?.querySelector("#nativeDiagram");
     if (
@@ -3550,6 +3619,7 @@ function serializeNativeFrameSvg({ stripInputDigest = false, preserveRelationVie
         stripInputDigest = true;
       }
     }
+    if (compact) compactNativeExportViewBox(svg, clone);
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
     if (stripInputDigest) clone.removeAttribute("data-input-digest");
     return '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -3750,6 +3820,7 @@ async function exportNative(format) {
       ? nativeCanvasDiffersFromRendered(currentNativeCanvas)
       : true,
     preserveRelationView: true,
+    compact: true,
   });
   if (liveSvg !== null) {
     try {
@@ -3942,6 +4013,7 @@ function printNativeVectorPdf() {
     stripInputDigest: currentNativeCanvas
       ? nativeCanvasDiffersFromRendered(currentNativeCanvas)
       : true,
+    compact: true,
   });
   if (!liveSvg) {
     setStatus("Aktuelle native SVG-Ausgabe ist noch nicht bereit");

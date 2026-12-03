@@ -56,6 +56,17 @@ INDEX_HTML = r"""<!doctype html>
         <details class="edit-controls document-only" hidden>
           <summary>Bearbeiten</summary>
           <div class="edit-menu" role="group" aria-label="Bearbeiten">
+            <div class="edge-port-controls document-only" id="canvasTypography" hidden>
+              <label for="canvasFontSize">Schrift-Zielgröße</label>
+              <select id="canvasFontSize" aria-label="Schrift-Zielgröße des Canvas" title="Knotenschrift wird bei Bedarf an den vorhandenen Platz angepasst; Kantenbeschriftungen werden neu angeordnet.">
+                <option value="12">12 px</option>
+                <option value="14">14 px</option>
+                <option value="16" selected>16 px</option>
+                <option value="18">18 px</option>
+                <option value="20">20 px</option>
+                <option value="24">24 px</option>
+              </select>
+            </div>
             <button id="addNode" class="document-only" type="button" aria-label="Element hinzufügen" title="Element hinzufügen" hidden>+ Element</button>
             <button id="addEdge" class="document-only" type="button" aria-label="Verbindung hinzufügen" title="Zuerst ein Element auswählen" hidden>+ Verbindung</button>
             <button id="editText" class="document-only" type="button" aria-label="Text bearbeiten" title="Zuerst ein Element oder eine Verbindung auswählen" hidden>Text</button>
@@ -3033,6 +3044,13 @@ function updateRoutingControl() {
 function updateDocumentToolbarState() {
   if (!documentEditorHosted) return;
   updateRoutingControl();
+  const typography = document.querySelector("#canvasTypography");
+  const fontSize = document.querySelector("#canvasFontSize");
+  if (typography instanceof HTMLElement) typography.hidden = observationMode;
+  if (fontSize instanceof HTMLSelectElement) {
+    fontSize.disabled = observationMode;
+    fontSize.value = String(sourceModel?.source?.schauwerk?.fontSize ?? 16);
+  }
   const hasNode = Boolean(selectedId && nodes.has(selectedId));
   const hasEdge = Boolean(selectedEdgeId && edges.has(selectedEdgeId));
   if (edgePorts instanceof HTMLElement) edgePorts.hidden = !hasEdge || observationMode;
@@ -4128,6 +4146,19 @@ smartRoutingButton?.addEventListener("click", () => {
   const snapshot = documentSnapshot();
   if (!snapshot) return;
   snapshot.source.schauwerk = { ...(snapshot.source.schauwerk || {}), edgeRouting: next };
+  rebuildDocument(snapshot);
+});
+document.querySelector("#canvasFontSize")?.addEventListener("change", (event) => {
+  if (!documentEditorHosted || observationMode) return;
+  const value = Number(event.target.value);
+  if (![12, 14, 16, 18, 20, 24].includes(value)) return;
+  const snapshot = documentSnapshot();
+  if (!snapshot) return;
+  const extension = { ...(snapshot.source.schauwerk || {}) };
+  if (value === 16) delete extension.fontSize;
+  else extension.fontSize = value;
+  if (Object.keys(extension).length) snapshot.source.schauwerk = extension;
+  else delete snapshot.source.schauwerk;
   rebuildDocument(snapshot);
 });
 function changeSelectedEdgePort(property, value) {

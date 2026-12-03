@@ -27,6 +27,8 @@ from .grapheme import (
 )
 from .native_canvas_smart_router import route_edge as _canvas_smart_route_edge
 from .native_document import (
+    CANVAS_DEFAULT_FONT_SIZE,
+    CANVAS_FONT_SIZES,
     NATIVE_DOCUMENT_SCHEMA,
     NativeDocumentError,
     assert_canvas_resource_budget,
@@ -14246,7 +14248,7 @@ def _estimated_canvas_single_line_width(value: str, *, size: int) -> float:
     return units * size
 
 
-def _canvas_edge_label_box_width(value: str) -> int:
+def _canvas_edge_label_box_width(value: str, *, size: int = 14) -> int:
     """Size an edge-label box from the same bounded width model used to fit it."""
 
     probe, truncated = _canvas_bounded_xml_compatible_prefix(
@@ -14260,7 +14262,7 @@ def _canvas_edge_label_box_width(value: str) -> int:
         42,
         min(
             260,
-            math.ceil(_estimated_canvas_single_line_width(probe, size=14)) + 20,
+            math.ceil(_estimated_canvas_single_line_width(probe, size=size)) + 20,
         ),
     )
 
@@ -14858,8 +14860,9 @@ def _canvas_text_layout(
     *,
     max_lines: int,
     max_bytes: int,
+    preferred_size: int = CANVAS_DEFAULT_FONT_SIZE,
 ) -> _CanvasTextLayout:
-    """Fit Canvas text inside explicit geometry without changing that geometry."""
+    """Fit Canvas text to a preferred size inside unchanged explicit geometry."""
 
     max_width = max(1.0, float(width_px))
     bottom_limit = max(1, height_px - 5)
@@ -14878,7 +14881,7 @@ def _canvas_text_layout(
     height_line_limit = max(1, height_px // (min_size + 4) + 2)
     effective_max_lines = min(max_lines, height_line_limit)
     if effective_max_lines <= 0 or max_bytes <= 0:
-        return _CanvasTextLayout(size=16, lines=(), truncated=had_visible_text)
+        return _CanvasTextLayout(size=preferred_size, lines=(), truncated=had_visible_text)
     probe_cluster_limit = _canvas_text_probe_cluster_limit(
         max_width=max_width,
         max_lines=effective_max_lines,
@@ -14916,7 +14919,7 @@ def _canvas_text_layout(
             grapheme_truncated = False
     if not value.strip(" \t\r\n"):
         if not had_visible_text:
-            return _CanvasTextLayout(size=16, lines=(), truncated=False)
+            return _CanvasTextLayout(size=preferred_size, lines=(), truncated=False)
         return _CanvasTextLayout(
             size=min_size,
             lines=truncation_marker_line(),
@@ -14924,7 +14927,8 @@ def _canvas_text_layout(
         )
 
     if (
-        not _canvas_has_extended_graphemes(value)
+        preferred_size == CANVAS_DEFAULT_FONT_SIZE
+        and not _canvas_has_extended_graphemes(value)
         and not any(_canvas_is_zero_advance_control(character) for character in value)
         and _canvas_collapse_inline_whitespace(value) == value
         and not _canvas_has_non_collapsible_whitespace(value)
@@ -14972,7 +14976,7 @@ def _canvas_text_layout(
         (_estimated_canvas_wrap_width(word, size=1) for word in value.split()),
         default=0.0,
     )
-    intact_word_size = 16
+    intact_word_size = preferred_size
     if widest_word_units > 0 and widest_word_units * min_size <= max_width:
         while (
             intact_word_size > min_size
@@ -15027,6 +15031,8 @@ def _canvas_text_layout(
 def _canvas_relocate_occluded_edge_labels(
     layouts: list[tuple[Any, ...]],
     nodes: list[Mapping[str, Any]],
+    *,
+    node_font_size: int = CANVAS_DEFAULT_FONT_SIZE,
 ) -> list[tuple[Any, ...]]:
     """Keep Canvas relationship labels clear of opaque nodes and peer labels.
 
@@ -15062,6 +15068,7 @@ def _canvas_relocate_occluded_edge_labels(
             int(group["height"]),
             max_lines=8,
             max_bytes=_CANVAS_MAX_ELEMENT_TITLE_BYTES,
+            preferred_size=node_font_size,
         )
         for line, baseline in header_layout.lines:
             line_width = min(
@@ -15194,6 +15201,13 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         if isinstance(source_canvas, Mapping)
         else {}
     )
+    node_font_size = (
+        routing_options.get("fontSize", CANVAS_DEFAULT_FONT_SIZE)
+        if isinstance(routing_options, Mapping) else CANVAS_DEFAULT_FONT_SIZE
+    )
+    if type(node_font_size) is not int or node_font_size not in CANVAS_FONT_SIZES:
+        raise NativeDocumentError("invalid Canvas font size")
+    edge_font_size = node_font_size - 2
     smart_routing = (
         not basic_quality
         and isinstance(routing_options, Mapping)
@@ -15257,16 +15271,16 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
                     "from": source_id, "to": target_id, "points": route_points,
                 })
         label = str(edge.get("label", ""))
-        label_width = _canvas_edge_label_box_width(label)
+        label_width = _canvas_edge_label_box_width(label, size=edge_font_size)
         # Reserve the full two-line envelope *before* collision relocation.
         # Short labels keep their unchanged compact single-line presentation.
         _, needs_multiline = _canvas_fit_single_line(
             label,
-            size=14,
+            size=edge_font_size,
             max_width=max(1.0, float(label_width - 20)),
             max_bytes=_CANVAS_MAX_ELEMENT_TITLE_BYTES,
         )
-        label_height = 46 if needs_multiline else 28
+        label_height = (2 * edge_font_size + 18) if needs_multiline else (edge_font_size + 14)
         edge_layouts.append(
             (
                 index,
@@ -15285,7 +15299,9 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         )
 
     if not basic_quality:
-        edge_layouts = _canvas_relocate_occluded_edge_labels(edge_layouts, nodes)
+        edge_layouts = _canvas_relocate_occluded_edge_labels(
+            edge_layouts, nodes, node_font_size=node_font_size,
+        )
 
     margin = 88
     if nodes:
@@ -15427,6 +15443,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             height,
             max_lines=node_line_budget,
             max_bytes=node_text_byte_budget,
+            preferred_size=node_font_size,
         )
         text_layout = _canvas_limit_text_layout_bytes(
             text_layout,
@@ -15518,7 +15535,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         if has_visible_label:
             if edge_line_budget <= 0:
                 edge_label_truncated = True
-            elif label_height > 28 and edge_line_budget >= 2:
+            elif label_height > edge_font_size + 14 and edge_line_budget >= 2:
                 # The line count alone does not bound work on zero-advance
                 # graphemes. Apply the existing XML/grapheme probe budget
                 # *before* wrapping and bidi projection.
@@ -15529,7 +15546,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
                         max_width=edge_width,
                         max_lines=2,
                         max_bytes=edge_text_byte_budget,
-                        min_size=14,
+                        min_size=edge_font_size,
                     ),
                     work_cluster_limit=min(
                         max(1, edge_text_byte_budget + 1),
@@ -15539,7 +15556,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
                 )
                 wrapped, wrapped_truncated = _canvas_adaptive_lines(
                     edge_probe,
-                    size=14,
+                    size=edge_font_size,
                     max_width=edge_width,
                     max_lines=2,
                 )
@@ -15553,7 +15570,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
                 for wrapped_line, _paragraph_gap in wrapped:
                     fitted, shortened = _canvas_fit_single_line(
                         wrapped_line,
-                        size=14,
+                        size=edge_font_size,
                         max_width=max(1.0, float(label_width - 20)),
                         max_bytes=remaining_edge_bytes,
                     )
@@ -15568,7 +15585,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
                     if not last_line.endswith("…"):
                         marked, _ = _canvas_fit_single_line(
                             last_line + "…",
-                            size=14,
+                            size=edge_font_size,
                             max_width=max(1.0, float(label_width - 20)),
                             max_bytes=remaining_edge_bytes
                             + _canvas_escaped_text_bytes(last_line),
@@ -15578,7 +15595,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             else:
                 fitted, edge_label_truncated = _canvas_fit_single_line(
                     label,
-                    size=14,
+                    size=edge_font_size,
                     max_width=max(1.0, float(label_width - 20)),
                     max_bytes=edge_text_byte_budget,
                 )
@@ -15686,14 +15703,14 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             )
             for line_index, rendered in enumerate(rendered_edge_lines):
                 baseline_offset = (
-                    (-3 if line_index == 0 else 14)
+                    (-3 if line_index == 0 else edge_font_size)
                     if len(rendered_edge_lines) > 1
-                    else 5
+                    else round(edge_font_size * 5 / 14)
                 )
                 lines.append(
                     f'<text x="{label_x:.1f}" y="{label_y + baseline_offset:.1f}" '
                     f'text-anchor="middle" font-family="Inter, sans-serif" '
-                    f'font-size="14" font-weight="600" fill="{stroke}" '
+                    f'font-size="{edge_font_size}" font-weight="600" fill="{stroke}" '
                     f'clip-path="url(#{clip_id})">{_canvas_xml(rendered)}</text>'
                 )
         else:
