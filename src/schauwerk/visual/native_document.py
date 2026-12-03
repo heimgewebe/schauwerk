@@ -43,6 +43,8 @@ MAX_NATIVE_ROUTING_PAIRS: Final = 65_536
 # Bound the unvirtualized editor's DOM/model cardinality independently of routing.
 MAX_NATIVE_CANVAS_ITEMS: Final = 4096
 MAX_NATIVE_CANVAS_ID_BYTES: Final = 64 * 1024
+CANVAS_FONT_SIZES: Final = frozenset({12, 14, 16, 18, 20, 24})
+CANVAS_DEFAULT_FONT_SIZE: Final = 16
 _ALLOWED_NODE_TYPES: Final = frozenset({"text", "file", "link", "group"})
 _ALLOWED_SIDES: Final = frozenset({"top", "right", "bottom", "left"})
 _ALLOWED_ENDS: Final = frozenset({"none", "arrow"})
@@ -199,6 +201,11 @@ def validate_json_canvas(value: Any) -> dict[str, Any]:
             "simple", "smart",
         ):
             raise NativeDocumentError("schauwerk.edgeRouting must be simple or smart")
+        if "fontSize" in extension and (
+            type(extension["fontSize"]) is not int
+            or extension["fontSize"] not in CANVAS_FONT_SIZES
+        ):
+            raise NativeDocumentError("schauwerk.fontSize must be one of 12, 14, 16, 18, 20, 24")
     nodes_value = value.get("nodes", [])
     edges_value = value.get("edges", [])
     if not isinstance(nodes_value, list) or not isinstance(edges_value, list):

@@ -48,39 +48,56 @@ def test_vector_pdf_print_is_separate_from_raster_download(tmp_path: Path) -> No
     assert 'for (const element of [vector, ...vector.querySelectorAll("*")])' in js
     assert 'printWindow.print()' in js
     assert 'window.open("", "_blank")' in js
-    assert '@page schauwerk-a3 { size: A3 landscape; margin: 8mm; }' in css
-    assert 'page: schauwerk-a3;' in css
-    assert 'max-height: 270mm;' in css
+    assert '@page schauwerk-a4-portrait-5 { size: A4 portrait; margin: 5mm; }' in css
+    assert '@page schauwerk-a3-landscape-0 { size: A3 landscape; margin: 0mm; }' in css
+    assert 'page: schauwerk-a4-portrait-5;' in css
+    assert 'height: calc(var(--print-content-height) - .5mm);' in css
+    assert 'id="pdfPaperSize"' in html and 'id="pdfMargin"' in html
+    assert 'id="pdfTargetFont"' in html
     assert 'body.schaubild-vector-print-tiled .print-tile-page' in css
-    assert 'function planReadableA3Tiles(svg)' in js
-    assert 'function buildReadableA3Tiles(printDocument, vector, plan)' in js
-    assert 'A3-Lesefassung (' in js
+    assert 'function planReadableTiles(svg, options)' in js
+    assert 'function buildReadableTiles(printDocument, vector, plan)' in js
+    assert 'options.size + "-Lesefassung ("' in js
     assert 'printDocument.body.classList.add("schaubild-vector-print-tiled")' in js
     assert 'renderedImageToPdfBlob(' in js  # existing image-PDF unaffected
-    assert 'jpegToPdfBlob(bytes, canvas.width, canvas.height)' in js
+    assert 'jpegToPdfBlob(bytes, canvas.width, canvas.height, options)' in js
 
 
-def test_a3_readable_tile_plan_has_finite_limits(tmp_path: Path) -> None:
+def test_readable_tile_plan_has_finite_limits(tmp_path: Path) -> None:
     if not shutil.which("node"):
         pytest.skip("Node.js is unavailable")
     output = tmp_path / "editor"
     build_standalone_editor(output)
     source = (output / "app.js").read_text(encoding="utf-8")
-    begin = source.index("function planReadableA3Tiles(svg) {")
+    begin = source.index("function planReadableTiles(svg, options) {")
     end = source.index("/** Only the print copy", begin)
-    logic = source[begin:end]
+    helper = (output / "canvas-import.js").read_text(encoding="utf-8")
+    page_start = helper.index("export function pdfPageGeometry(")
+    page_end = helper.index("/** Wrap a browser-encoded JPEG", page_start)
+    logic = helper[page_start:page_end].replace("export function", "function") + source[begin:end]
     script = logic + """
-const viewboxes = [
-  "-546 -916 2909 2813", "0 0 900 700", "0 0 1000000 1000000",
-  "0 0 -3 100", "0 0 NaN 100", "", "0 0 1850 1200"
-];
-const plans = viewboxes.map((value) => planReadableA3Tiles({
-  getAttribute() { return value; }
-}));
-if (!plans[0] || plans[0].columns !== 2 || plans[0].rows !== 3
-    || plans.slice(1).some((plan) => plan !== null)) {
-  throw Error("A3 plan must reject invalid, small or excessive viewBoxes");
+function svg(bounds, font = 14) {
+  return {
+    getAttribute() { return bounds; },
+    classList: { contains() { return false; } },
+    querySelectorAll() { return [{getAttribute() { return String(font); }}]; },
+  };
 }
+const plan = (bounds, size = "A4", targetFont = 9) =>
+  planReadableTiles(svg(bounds), {size, marginMm: 5, targetFont});
+const dense = "0 0 1800 1700";
+const a4 = plan(dense);
+const a3 = plan(dense, "A3");
+const larger = plan(dense, "A4", 12);
+const count = (value) => value ? value.rows * value.columns : 1;
+if (!a4 || a4.tooDense || count(a4) <= count(a3)
+    || (!larger.tooDense && count(larger) <= count(a4)))
+  throw Error("paper size and physical text target must change tile plan");
+for (const invalid of ["0 0 -3 100", "0 0 NaN 100", "", "0 0 100 100"]) {
+  if (plan(invalid) !== null) throw Error("invalid or small viewBox accepted");
+}
+if (!plan("0 0 1000000 1000000")?.tooDense)
+  throw Error("excessive tile plan must be reported");
 """
     result = subprocess.run(
         ["node", "-e", script], capture_output=True, text=True, timeout=15,
@@ -124,12 +141,45 @@ const wait = async (pred, label) => {
   await new Promise((done) => setTimeout(done, 150));
   document.querySelector("#sourceInput").value = JSON.stringify(input);
   document.querySelector("#openPasteButton").click();
-  const frame = document.querySelector("#editorFrame");
+  let frame = document.querySelector("#editorFrame");
   await wait(() => frame.contentDocument?.querySelector("#nativeViewport")
     && !document.querySelector("#workspace").hidden, "native viewport");
   // The SVG arrives before its JavaScript and the hosted history handshake.
   await wait(() => frame.contentDocument?.readyState === "complete"
     && !frame.inert && frame.contentDocument?.querySelector("path.native-edge-hit"), "initial canvas ready");
+  // Exercise the real host, server renderer, persisted source and undo.
+  const fontSelector = frame.contentDocument.querySelector("#canvasFontSize");
+  if (!fontSelector || fontSelector.disabled || fontSelector.value !== "16"
+      || fontSelector.closest("#canvasTypography").hidden)
+    throw new Error("native Canvas font control unavailable");
+  const originalNode = frame.contentDocument.querySelector('[data-source-id="start"] > rect');
+  const originalGeometry = ["x", "y", "width", "height"].map(key => originalNode.getAttribute(key));
+  const initialFontFrame = frame;
+  fontSelector.value = "24";
+  fontSelector.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  await wait(() => {
+    frame = document.querySelector("#editorFrame");
+    return frame !== initialFontFrame && !frame.inert
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "24"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "24"
+      && !document.querySelector("#nativeUndoButton").disabled;
+  }, "native typography rerender");
+  const resizedNode = frame.contentDocument.querySelector('[data-source-id="start"] > rect');
+  const resizedGeometry = ["x", "y", "width", "height"].map(key => resizedNode.getAttribute(key));
+  if (JSON.stringify(originalGeometry) !== JSON.stringify(resizedGeometry)
+      || frame.contentDocument.querySelector('[data-source-id="flow"] > text')?.getAttribute("font-size") !== "22"
+      || !localStorage.getItem("schauwerk.native-schaubild.draft.v1")?.includes('"fontSize":24'))
+    throw new Error("typography changed geometry or was not saved");
+  const changedFontFrame = frame;
+  document.querySelector("#nativeUndoButton").click();
+  await wait(() => {
+    frame = document.querySelector("#editorFrame");
+    return frame !== changedFontFrame && !frame.inert
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "16"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "16"
+      && !document.querySelector("#nativeRedoButton").disabled;
+  }, "native typography undo");
+  const sourceBounds = frame.contentDocument.querySelector("#nativeDiagram").getAttribute("viewBox");
   const previousFrame = frame.getAttribute("src");
   const previousDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
   const previousUndo = document.querySelector("#nativeUndoButton").disabled;
@@ -156,6 +206,12 @@ const wait = async (pred, label) => {
       throw new Error("JSON Canvas unexpectedly received semantic appendix");
     }
     const svg = childDoc.body.querySelector("svg");
+    const originalBounds = sourceBounds.split(/\s+/).map(Number);
+    const compactBounds = svg.getAttribute("viewBox").split(/\s+/).map(Number);
+    if (!(compactBounds[2] < originalBounds[2] && compactBounds[3] < originalBounds[3])
+        || frame.contentDocument.querySelector("#nativeDiagram").getAttribute("viewBox") !== sourceBounds) {
+      throw new Error("export did not remove the editor-only margin without mutating the source");
+    }
     if (svg.namespaceURI !== "http://www.w3.org/2000/svg"
         || svg.querySelector("image, script, foreignObject")
         || !svg.querySelector("rect")
@@ -207,12 +263,12 @@ const wait = async (pred, label) => {
     await wait(() => document.body.textContent.includes("Druckfenster blockiert"),
       "blocked popup feedback");
 
-    // A very dense SVG must offer readable A3 details without silently
+    // A very dense SVG must offer readable A4 details without silently
     // changing the original source, and it must wait for an explicit choice.
     const sourceSvg = frame.contentDocument.querySelector("#nativeDiagram");
     const originalViewBox = sourceSvg.getAttribute("viewBox");
-    sourceSvg.setAttribute("viewBox", "-546 -916 2909 2813");
-    const denseDoc = document.implementation.createHTMLDocument("A3-Details");
+    sourceSvg.setAttribute("viewBox", "-546 -916 1800 1700");
+    const denseDoc = document.implementation.createHTMLDocument("A4-Details");
     const denseWindow = {document: denseDoc, closed: false, opener: window,
       printed: 0, focus() {}, print() {this.printed += 1;}};
     window.open = () => denseWindow;
@@ -222,24 +278,26 @@ const wait = async (pred, label) => {
         && denseDoc.body.querySelectorAll("svg").length === 1,
         "dense vector print window");
       const detailButton = [...denseDoc.body.querySelectorAll("button")]
-        .find((item) => item.textContent === "A3-Lesefassung (6 Seiten)");
-      if (!detailButton || denseWindow.printed !== 0) {
-        throw new Error("dense print did not offer an explicit A3 detail choice");
+        .find((item) => /^A4-Lesefassung \(/.test(item.textContent));
+      const pageCount = Number(detailButton?.textContent.match(/\d+(?= Seiten)/)?.[0]);
+      if (!(pageCount > 1 && pageCount <= 16) || denseWindow.printed !== 0
+          || !denseDoc.body.classList.contains("schauwerk-a4-landscape-5")) {
+        throw new Error("dense print did not offer an explicit A4 detail choice");
       }
       detailButton.click();
-      await wait(() => denseDoc.body.querySelectorAll(".print-tile-page svg").length === 6
-        && denseWindow.printed === 1, "six A3 vector pages");
+      await wait(() => denseDoc.body.querySelectorAll(".print-tile-page svg").length === pageCount
+        && denseWindow.printed === 1, "A4 vector detail pages");
       const sheets = [...denseDoc.body.querySelectorAll(".print-tile-page svg")];
-      if (new Set(sheets.map((sheet) => sheet.getAttribute("viewBox"))).size !== 6
+      if (new Set(sheets.map((sheet) => sheet.getAttribute("viewBox"))).size !== pageCount
           || sheets.some((sheet) => !sheet.querySelector("text")
             || sheet.querySelector("image, script, foreignObject"))) {
-        throw new Error("A3 print pages are missing passive vector content");
+        throw new Error("A4 print pages are missing passive vector content");
       }
-      if (sourceSvg.getAttribute("viewBox") !== "-546 -916 2909 2813"
+      if (sourceSvg.getAttribute("viewBox") !== "-546 -916 1800 1700"
           || frame.getAttribute("src") !== previousFrame
           || localStorage.getItem("schauwerk.native-schaubild.draft.v1") !== previousDraft
           || document.querySelector("#nativeUndoButton").disabled !== previousUndo) {
-        throw new Error("readable A3 print changed editor state");
+        throw new Error("readable A4 print changed editor state");
       }
       denseDoc.body.querySelector("button.print-button").click();
       await wait(() => denseWindow.printed === 2
@@ -497,6 +555,17 @@ const wait = async (pred, label) => {
         pdf_path = tmp_path / "longtext.pdf"
         pdf_path.write_bytes(base64.b64decode(pdf["data"]))
         assert pdf_path.read_bytes().startswith(b"%PDF-")
+        if shutil.which("pdfinfo"):
+            info = subprocess.run(
+                ["pdfinfo", str(pdf_path)], capture_output=True,
+                text=True, timeout=15, check=True,
+            ).stdout
+            page_size = next(line for line in info.splitlines() if line.startswith("Page size:"))
+            dimensions = page_size.split(":", 1)[1].split()
+            # Chromium can round CSS paper dimensions slightly.
+            assert sorted([float(dimensions[0]), float(dimensions[2])]) == pytest.approx(
+                [595.28, 841.89], abs=2
+            )
         if shutil.which("pdftotext"):
             extracted = subprocess.run(
                 ["pdftotext", str(pdf_path), "-"], capture_output=True,

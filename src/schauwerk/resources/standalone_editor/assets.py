@@ -125,6 +125,15 @@ INDEX_HTML = r"""<!doctype html>
             <button class="button compact" id="projectButton" type="button">Projekt</button>
             <button class="button compact output-button" data-export="png" type="button">PNG</button>
             <button class="button compact output-button" data-export="svg" type="button">SVG</button>
+            <label class="export-setting">Papierformat
+              <select id="pdfPaperSize"><option value="A4" selected>A4</option><option value="A3">A3</option></select>
+            </label>
+            <label class="export-setting">Seitenrand
+              <select id="pdfMargin"><option value="5" selected>5 mm (Druck)</option><option value="0">0 mm (digital)</option></select>
+            </label>
+            <label class="export-setting">Zielschrift im Vektordruck
+              <select id="pdfTargetFont"><option value="8">8 pt</option><option value="9" selected>9 pt</option><option value="10">10 pt</option><option value="12">12 pt</option><option value="14">14 pt</option></select>
+            </label>
             <button class="button compact output-button" data-export="pdf" type="button" title="PDF als hochaufgelöstes Bild herunterladen">PDF (Bild)</button>
             <button class="button compact output-button" data-export="pdf-vector" type="button" title="Vektorgrafik im Druckdialog als PDF speichern">PDF (Vektor)</button>
             <button class="button compact output-button" id="offlineHtmlButton" data-export="html-offline" type="button" hidden title="Einzelne HTML-Datei zum Ansehen ohne Netzwerk: Verschieben, Zoomen, Suchen (nur für JSON-Canvas-Dokumente)">HTML (offline)</button>
@@ -1087,9 +1096,11 @@ body.schaubild-vector-print .print-text-appendix p { margin: 0 0 6px; }
 body.schaubild-vector-print .print-tile-pages { display: none; }
 body.schaubild-vector-print-tiled > svg { display: none; }
 body.schaubild-vector-print-tiled .print-tile-pages { display: block; }
+.export-setting { display: flex; flex-direction: column; gap: 3px; font-size: .75rem; }
+.export-setting select { min-height: 36px; width: 100%; font: inherit; }
 body.schaubild-vector-print-tiled .print-tile-page {
   width: min(100%, 1050px);
-  aspect-ratio: 420 / 297;
+  aspect-ratio: var(--print-aspect, 297 / 210);
   margin: 0 auto 14px;
   overflow: hidden;
   border: 1px solid #cbd5e1;
@@ -1100,10 +1111,24 @@ body.schaubild-vector-print-tiled .print-tile-page > svg {
   height: 100%;
 }
 /* The readable mode is a derived viewBox of the same SVG, not a changed model. */
-@page schauwerk-a3 { size: A3 landscape; margin: 8mm; }
+@page schauwerk-a4-portrait-0 { size: A4 portrait; margin: 0mm; }
+body.schauwerk-a4-portrait-0 { page: schauwerk-a4-portrait-0; --print-content-height: 297mm; --print-aspect: 210 / 297; }
+@page schauwerk-a4-portrait-5 { size: A4 portrait; margin: 5mm; }
+body.schauwerk-a4-portrait-5 { page: schauwerk-a4-portrait-5; --print-content-height: 287mm; --print-aspect: 200 / 287; }
+@page schauwerk-a4-landscape-0 { size: A4 landscape; margin: 0mm; }
+body.schauwerk-a4-landscape-0 { page: schauwerk-a4-landscape-0; --print-content-height: 210mm; --print-aspect: 297 / 210; }
+@page schauwerk-a4-landscape-5 { size: A4 landscape; margin: 5mm; }
+body.schauwerk-a4-landscape-5 { page: schauwerk-a4-landscape-5; --print-content-height: 200mm; --print-aspect: 287 / 200; }
+@page schauwerk-a3-portrait-0 { size: A3 portrait; margin: 0mm; }
+body.schauwerk-a3-portrait-0 { page: schauwerk-a3-portrait-0; --print-content-height: 420mm; --print-aspect: 297 / 420; }
+@page schauwerk-a3-portrait-5 { size: A3 portrait; margin: 5mm; }
+body.schauwerk-a3-portrait-5 { page: schauwerk-a3-portrait-5; --print-content-height: 410mm; --print-aspect: 287 / 410; }
+@page schauwerk-a3-landscape-0 { size: A3 landscape; margin: 0mm; }
+body.schauwerk-a3-landscape-0 { page: schauwerk-a3-landscape-0; --print-content-height: 297mm; --print-aspect: 420 / 297; }
+@page schauwerk-a3-landscape-5 { size: A3 landscape; margin: 5mm; }
+body.schauwerk-a3-landscape-5 { page: schauwerk-a3-landscape-5; --print-content-height: 287mm; --print-aspect: 410 / 287; }
 @media print {
   body.schaubild-vector-print {
-    page: schauwerk-a3;
     padding: 0 !important;
     background: #fff !important;
   }
@@ -1111,7 +1136,7 @@ body.schaubild-vector-print-tiled .print-tile-page > svg {
   body.schaubild-vector-print > .print-button { display: none !important; }
   body.schaubild-vector-print > svg {
     break-inside: avoid;
-    max-height: 270mm;
+    height: calc(var(--print-content-height) - .5mm);
   }
   body.schaubild-vector-print > .print-text-appendix {
     break-before: page;
@@ -1124,7 +1149,7 @@ body.schaubild-vector-print-tiled .print-tile-page > svg {
     border: 0;
     aspect-ratio: auto;
     width: 100%;
-    height: 276mm;
+    height: calc(var(--print-content-height) - .5mm);
     overflow: hidden;
     break-inside: avoid;
     break-after: page;
@@ -1570,8 +1595,27 @@ export function exportDataUriToBlob(value, format) {
 }
 
 
-/** Wrap a browser-encoded JPEG in a single-page, printable A3 PDF. */
-export function jpegToPdfBlob(imageBytes, imageWidth, imageHeight) {
+/** Shared physical page geometry for the raster and vector PDF paths. */
+export function pdfPageGeometry(imageWidth, imageHeight, options = {}) {
+  const size = options.size === "A3" ? "A3" : "A4";
+  const marginMm = options.marginMm === 0 ? 0 : 5;
+  const [short, long] = size === "A3" ? [297, 420] : [210, 297];
+  const landscape = imageWidth >= imageHeight;
+  const [widthMm, heightMm] = landscape ? [long, short] : [short, long];
+  const points = (mm) => Math.round(mm * 72 / 25.4 * 100) / 100;
+  const pageWidth = points(widthMm);
+  const pageHeight = points(heightMm);
+  const margin = points(marginMm);
+  return {
+    size, marginMm, pageWidth, pageHeight, margin,
+    contentWidth: pageWidth - 2 * margin,
+    contentHeight: pageHeight - 2 * margin,
+    pageClass: "schauwerk-" + size.toLowerCase() + "-" + (landscape ? "landscape" : "portrait") + "-" + marginMm,
+  };
+}
+
+/** Wrap a browser-encoded JPEG in a single-page printable PDF. */
+export function jpegToPdfBlob(imageBytes, imageWidth, imageHeight, options = {}) {
   if (!(imageBytes instanceof Uint8Array)
       || imageBytes.byteLength < 4 || imageBytes.byteLength > 32 * 1024 * 1024
       || imageBytes[0] !== 0xff || imageBytes[1] !== 0xd8
@@ -1583,10 +1627,8 @@ export function jpegToPdfBlob(imageBytes, imageWidth, imageHeight) {
       || imageWidth < 1 || imageHeight < 1 || imageWidth > 8192 || imageHeight > 8192) {
     throw new Error("PDF-Export hat ungültige Bildabmessungen.");
   }
-  const [pageWidth, pageHeight] = imageWidth >= imageHeight
-    ? [1190.55, 841.89] : [841.89, 1190.55];
-  const margin = 28;
-  const fit = Math.min((pageWidth - 2 * margin) / imageWidth, (pageHeight - 2 * margin) / imageHeight);
+  const { pageWidth, pageHeight, contentWidth, contentHeight } = pdfPageGeometry(imageWidth, imageHeight, options);
+  const fit = Math.min(contentWidth / imageWidth, contentHeight / imageHeight);
   const width = (imageWidth * fit).toFixed(3);
   const height = (imageHeight * fit).toFixed(3);
   const left = ((pageWidth - imageWidth * fit) / 2).toFixed(3);
@@ -1862,7 +1904,7 @@ export function jsonCanvasToDrawioXml(source, options = {}) {
 }
 """
 
-APP_JS = r"""import { COLLISION_SAFE_LAYOUT_CONFIG, MAX_CONFIGURABLE_FONT_SIZE, MAX_INPUT_BYTES, MIN_CONFIGURABLE_FONT_SIZE, READABILITY_ZOOM_FACTOR, READABLE_EDGE_FONT_SIZE, READABLE_NODE_FONT_SIZE, detectInput, emptyDrawioXml, exportDataUriToBlob, jpegToPdfBlob, jsonCanvasToDrawioXml, readabilityZoomStepCount, validateDiagramXml, validateExportDataUri, validateInputText } from "./canvas-import.js";
+APP_JS = r"""import { COLLISION_SAFE_LAYOUT_CONFIG, MAX_CONFIGURABLE_FONT_SIZE, MAX_INPUT_BYTES, MIN_CONFIGURABLE_FONT_SIZE, READABILITY_ZOOM_FACTOR, READABLE_EDGE_FONT_SIZE, READABLE_NODE_FONT_SIZE, detectInput, emptyDrawioXml, exportDataUriToBlob, jpegToPdfBlob, pdfPageGeometry, jsonCanvasToDrawioXml, readabilityZoomStepCount, validateDiagramXml, validateExportDataUri, validateInputText } from "./canvas-import.js";
 
 const EDITOR_ORIGIN = "__SCHAUWERK_EDITOR_ORIGIN__";
 const EDITOR_URL = "__SCHAUWERK_EDITOR_URL__";
@@ -3480,7 +3522,76 @@ function nativeCanvasDiffersFromRendered(canvas) {
   );
 }
 
-function serializeNativeFrameSvg({ stripInputDigest = false, preserveRelationView = false } = {}) {
+/** Bound an export copy to the painted native diagram, not the editor's pan reserve.
+ * Keep the original bounds when live geometry cannot be measured reliably.
+ */
+function compactNativeExportViewBox(svg, clone) {
+  try {
+    if (svg.getAttribute("data-renderer") !== "schauwerk-native-diagram-v1") return;
+    const original = svg.viewBox.baseVal;
+    const { x, y, width, height } = original;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
+    // The viewer updates all three attributes together. A partially updated
+    // extent is not an authoritative basis for cropping.
+    if (Number(svg.getAttribute("width")) !== width
+        || Number(svg.getAttribute("height")) !== height) return;
+    const rootMatrix = svg.getScreenCTM();
+    if (!rootMatrix) return;
+    const inverse = rootMatrix.inverse();
+    const strict = clone.classList.contains("is-relevance-only");
+    const ignored = new Set(["title", "desc", "defs", "clipPath", "metadata"]);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const element of svg.children) {
+      if (ignored.has(element.localName)
+          || element.hasAttribute("data-connection-handles")
+          || (strict && element.matches("[data-source-kind].is-muted"))) continue;
+      // The canonical semantic renderer has a page-filling backdrop.
+      // It is retained in the copy, but must not define content bounds.
+      if (element.localName === "rect" && !element.hasAttribute("data-source-kind")
+          && !element.hasAttribute("stroke") && !element.hasAttribute("transform")
+          && !element.hasAttribute("filter") && element.getAttribute("fill") === "#f8fafc"
+          && Number(element.getAttribute("x") || 0) === 0
+          && Number(element.getAttribute("y") || 0) === 0
+          && Number(element.getAttribute("width")) === width
+          && Number(element.getAttribute("height")) === height && x === 0 && y === 0) continue;
+      if (typeof element.getBBox !== "function" || element.querySelector("[filter], [mask]")
+          || element.hasAttribute("filter") || element.hasAttribute("mask")) return;
+      const matrix = element.getScreenCTM();
+      if (!matrix) return;
+      const local = inverse.multiply(matrix);
+      const box = element.getBBox();
+      if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) return;
+      if (box.width === 0 && box.height === 0) continue;
+      for (const px of [box.x, box.x + box.width]) {
+        for (const py of [box.y, box.y + box.height]) {
+          const tx = local.a * px + local.c * py + local.e;
+          const ty = local.b * px + local.d * py + local.f;
+          if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
+          minX = Math.min(minX, tx); minY = Math.min(minY, ty);
+          maxX = Math.max(maxX, tx); maxY = Math.max(maxY, ty);
+        }
+      }
+    }
+    if (![minX, minY, maxX, maxY].every(Number.isFinite)) return;
+    // SVG getBBox does not reliably include marker/stroke extents in Safari.
+    // 24 user units retain the renderer's bounded arrowheads and strokes.
+    const inset = 24;
+    const left = Math.max(x, Math.floor(minX - inset));
+    const top = Math.max(y, Math.floor(minY - inset));
+    const right = Math.min(x + width, Math.ceil(maxX + inset));
+    const bottom = Math.min(y + height, Math.ceil(maxY + inset));
+    if (!(right > left && bottom > top)) return;
+    const w = right - left, h = bottom - top;
+    if (w >= width && h >= height) return;
+    clone.setAttribute("viewBox", [left, top, w, h].join(" "));
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+  } catch (_) {
+    // Unknown or detached geometry: keep the complete original export.
+  }
+}
+
+function serializeNativeFrameSvg({ stripInputDigest = false, preserveRelationView = false, compact = false } = {}) {
   try {
     const svg = elements.frame.contentDocument?.querySelector("#nativeDiagram");
     if (
@@ -3508,6 +3619,7 @@ function serializeNativeFrameSvg({ stripInputDigest = false, preserveRelationVie
         stripInputDigest = true;
       }
     }
+    if (compact) compactNativeExportViewBox(svg, clone);
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
     if (stripInputDigest) clone.removeAttribute("data-input-digest");
     return '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -3557,7 +3669,15 @@ async function renderedImageToRasterCanvas(imageBlob) {
 }
 
 /** Export a rendered diagram to local PDF without an external service. */
+function readPdfOptions() {
+  const size = document.querySelector("#pdfPaperSize")?.value === "A3" ? "A3" : "A4";
+  const marginMm = document.querySelector("#pdfMargin")?.value === "0" ? 0 : 5;
+  const requestedFont = Number(document.querySelector("#pdfTargetFont")?.value);
+  return { size, marginMm, targetFont: [8, 9, 10, 12, 14].includes(requestedFont) ? requestedFont : 9 };
+}
+
 async function renderedImageToPdfBlob(imageBlob) {
+  const options = readPdfOptions();
   const canvas = await renderedImageToRasterCanvas(imageBlob);
   const prefix = "data:image/jpeg;base64,";
   const jpeg = canvas.toDataURL("image/jpeg", 0.94);
@@ -3565,7 +3685,7 @@ async function renderedImageToPdfBlob(imageBlob) {
     throw new Error("PDF-Rasterbild konnte nicht erzeugt werden.");
   }
   const bytes = Uint8Array.from(atob(jpeg.slice(prefix.length)), (char) => char.charCodeAt(0));
-  return jpegToPdfBlob(bytes, canvas.width, canvas.height);
+  return jpegToPdfBlob(bytes, canvas.width, canvas.height, options);
 }
 
 /** Export a high-resolution native PNG using the same bounded raster path. */
@@ -3700,6 +3820,7 @@ async function exportNative(format) {
       ? nativeCanvasDiffersFromRendered(currentNativeCanvas)
       : true,
     preserveRelationView: true,
+    compact: true,
   });
   if (liveSvg !== null) {
     try {
@@ -3744,21 +3865,43 @@ async function exportNative(format) {
   }
 }
 
-/** Plan readable A3 tiles from the immutable SVG viewBox. Never crop model data. */
-function planReadableA3Tiles(svg) {
+/** Plan readable detail tiles from the immutable SVG viewBox and page profile. */
+function planReadableTiles(svg, options) {
   const bounds = (svg.getAttribute("viewBox") || "").trim()
     .split(/[\s,]+/).map(Number);
   if (bounds.length !== 4 || !bounds.every(Number.isFinite)
       || bounds[2] <= 0 || bounds[3] <= 0) return null;
-  // With A3 landscape and 8mm margins these limits keep 14px labels near 9pt.
-  const columns = Math.ceil(bounds[2] / 1850);
-  const rows = Math.ceil(bounds[3] / 1200);
-  if (columns * rows <= 1 || columns * rows > 16) return null;
+  const page = pdfPageGeometry(bounds[2], bounds[3], options);
+  const strict = svg.classList.contains("is-relevance-only");
+  let sourceFont = Infinity;
+  for (const element of svg.querySelectorAll("text")) {
+    if (strict && element.closest(".is-muted")) continue;
+    const size = Number(element.getAttribute("font-size"));
+    if (Number.isFinite(size) && size > 0) sourceFont = Math.min(sourceFont, size);
+  }
+  if (!Number.isFinite(sourceFont)) sourceFont = 14;
+  const scale = options.targetFont / sourceFont;
+  // The overlap is included in the size budget, not added after fitting.
+  // Reserve the same 0.5mm vertical tolerance as the print CSS.
+  const maxWidth = page.contentWidth / scale;
+  const maxHeight = (page.contentHeight - 1.42) / scale;
+  const tileCount = (length, maximum, overlapLimit, ratio) => {
+    for (let count = 1; count <= 16; count += 1) {
+      const step = length / count;
+      const overlap = Math.min(overlapLimit, step * ratio);
+      if (step + (count > 2 ? overlap : count === 2 ? overlap / 2 : 0) <= maximum) return count;
+    }
+    return 17;
+  };
+  const columns = tileCount(bounds[2], maxWidth, 320, .22);
+  const rows = tileCount(bounds[3], maxHeight, 120, .14);
+  if (columns * rows <= 1) return null;
+  if (columns * rows > 16) return { tooDense: true };
   return { bounds, columns, rows };
 }
 
 /** Only the print copy is tiled; the source SVG and document stay unchanged. */
-function buildReadableA3Tiles(printDocument, vector, plan) {
+function buildReadableTiles(printDocument, vector, plan) {
   const host = printDocument.createElement("div");
   host.className = "print-tile-pages";
   const [left, top, width, height] = plan.bounds;
@@ -3870,6 +4013,7 @@ function printNativeVectorPdf() {
     stripInputDigest: currentNativeCanvas
       ? nativeCanvasDiffersFromRendered(currentNativeCanvas)
       : true,
+    compact: true,
   });
   if (!liveSvg) {
     setStatus("Aktuelle native SVG-Ausgabe ist noch nicht bereit");
@@ -3908,7 +4052,10 @@ function printNativeVectorPdf() {
   printWindow.opener = null;
   const printDocument = printWindow.document;
   printDocument.title = "Vektor-PDF · " + currentTitle;
-  printDocument.body.className = "schaubild-vector-print";
+  const options = readPdfOptions();
+  const viewBox = (vector.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  const page = pdfPageGeometry(viewBox[2] || 1, viewBox[3] || 1, options);
+  printDocument.body.className = "schaubild-vector-print " + page.pageClass;
   const instruction = printDocument.createElement("p");
   instruction.className = "print-instruction";
   instruction.textContent = "Im Druckdialog „Als PDF speichern“ wählen. Die Grafik bleibt vektorbasiert.";
@@ -3937,20 +4084,22 @@ function printNativeVectorPdf() {
   // pending content edit or the independent JSON Canvas document.
   const appendix = buildPrintTextAppendix(printDocument, svg, renderedRepresentation);
   if (appendix) printDocument.body.appendChild(appendix);
-  const readablePlan = planReadableA3Tiles(svg);
-  if (readablePlan) {
+  const readablePlan = planReadableTiles(svg, options);
+  if (readablePlan?.tooDense) {
+    instruction.textContent = "Die Zielschrift benötigt mehr als 16 Seiten. A3 oder eine kleinere Zielschrift wählen, oder die Gesamtübersicht drucken.";
+  } else if (readablePlan) {
     const pageCount = readablePlan.rows * readablePlan.columns;
-    instruction.textContent = "Bei dichter Grafik: A3-Lesefassung auf " + pageCount
+    instruction.textContent = "Bei dichter Grafik: " + options.size + "-Lesefassung auf " + pageCount
       + " Seiten oder Gesamtübersicht drucken. Das Original bleibt unverändert.";
     manualPrint.textContent = "Gesamtübersicht drucken / Als PDF speichern";
     const readablePrint = printDocument.createElement("button");
     readablePrint.className = "print-button";
     readablePrint.type = "button";
-    readablePrint.textContent = "A3-Lesefassung (" + pageCount + " Seiten)";
+    readablePrint.textContent = options.size + "-Lesefassung (" + pageCount + " Seiten)";
     readablePrint.addEventListener("click", () => {
       if (!printDocument.body.querySelector(".print-tile-pages")) {
         printDocument.body.insertBefore(
-          buildReadableA3Tiles(printDocument, svg, readablePlan), appendix,
+          buildReadableTiles(printDocument, svg, readablePlan), appendix,
         );
       }
       printDocument.body.classList.add("schaubild-vector-print-tiled");
