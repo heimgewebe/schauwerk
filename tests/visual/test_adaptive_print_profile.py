@@ -304,6 +304,77 @@ def test_process_rank_respects_branches_instead_of_input_order():
     assert abs(position("request")-position("live_state")) <= 1
 
 
+@pytest.mark.parametrize("intent", ["process", "state"])
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+def test_grouped_graph_preserves_global_rank_axis(intent, orientation):
+    model = _intent_model("sequence")
+    model["intent"] = intent
+    model["groups"] = [{"id": "g1", "label": "Phase A"}, {"id": "g2", "label": "Phase B"}]
+    for i, node in enumerate(model["nodes"]):
+        node["group"] = "g1" if i < 2 else "g2"
+    if intent == "state":
+        model["edges"].append({
+            "id": "back", "from": "n2", "to": "n1", "kind": "feedback", "label": "zurück",
+        })
+    root = ET.fromstring(render_adaptive_semantic_print(
+        model, print_profile=AdaptivePrintProfile(16, "A4", orientation, 5),
+    ))
+    items = _source_items(root)
+    strategy = root.get("data-print-strategy")
+    assert strategy in ("rank-horizontal", "rank-vertical")
+    axis = 0 if strategy == "rank-horizontal" else 1
+    ranks = _adaptive_graph_ranks(model)
+
+    def center(node_id):
+        x, y, w, h = _bounds(items[node_id])
+        return (x + w/2, y + h/2)[axis]
+
+    for a, ra in ranks.items():
+        for b, rb in ranks.items():
+            if ra == rb:
+                assert abs(center(a) - center(b)) <= 1
+            elif ra < rb:
+                assert center(a) < center(b)
+    for node in model["nodes"]:
+        assert int(items[node["id"]].get("data-print-rank")) == ranks[node["id"]]
+        gx, gy, gw, gh = _bounds(items[node["group"]])
+        x, y, w, h = _bounds(items[node["id"]])
+        assert gx <= x and gy <= y and x+w <= gx+gw and y+h <= gy+gh
+
+
+@pytest.mark.parametrize("shape,count", [("chain", 16), ("isolated", 16), ("cycle", 12)])
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+def test_large_rank_graph_wraps_to_readable_paper(shape, count, orientation):
+    model = _intent_model("sequence")
+    model.update(intent="process" if shape == "chain" else "state", groups=[])
+    model["nodes"] = [
+        {"id": f"n{i}", "label": f"Zustand {i+1}", "kind": "action",
+         "summary": "Kurzer fachlicher Inhalt."}
+        for i in range(count)
+    ]
+    model["edges"] = [
+        {"id": f"e{i}", "from": f"n{i}", "to": f"n{(i+1)%count}",
+         "label": "weiter", "kind": "flow"}
+        for i in range(count if shape == "cycle" else count-1 if shape == "chain" else 0)
+    ]
+    profile = AdaptivePrintProfile(24, "A4", orientation, 5)
+    root = ET.fromstring(render_adaptive_semantic_print(model, print_profile=profile))
+    items = _source_items(root)
+    assert root.get("data-print-strategy").startswith("rank-wrap-")
+    assert profile.fit_scale(*_dimensions(root)) * 24 * 72 / 25.4 >= 8
+    assert set(items) == {i["id"] for kind in ("nodes", "edges") for i in model[kind]}
+    ranks = _adaptive_graph_ranks(model)
+    for node in model["nodes"]:
+        assert int(items[node["id"]].get("data-print-rank")) == ranks[node["id"]]
+    if shape == "chain":
+        for i in range(count-1):
+            x1, y1, w1, h1 = _bounds(items[f"n{i}"])
+            x2, y2, w2, h2 = _bounds(items[f"n{i+1}"])
+            assert y2+h2/2 > y1+h1/2+1 or (
+                abs(y2+h2/2-y1-h1/2) <= 1 and x2+w2/2 > x1+w1/2
+            )
+
+
 def test_state_cycles_share_rank_and_all_transitions_survive():
     model = _intent_model("state")
     ranks = _adaptive_graph_ranks(model)

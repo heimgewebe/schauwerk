@@ -324,8 +324,10 @@ Siehe `docs/roadmap.md`.
 Im nativen Editor kann das Drucklayout für Wissenskarten, Prozesse, Sequenzen,
 Zustandsdiagramme, Zeitachsen und narrative Diagramme separat berechnet werden.
 A4/A3, Orientierung, Rand und intrinsische Schriftgröße bestimmen die
-Papiergeometrie. Prozess- und Zustandsdiagramme verwenden Graph-Ränge
-(zyklische Zustände bleiben zusammen); geordnete Formen behalten die deklarierte
+Papiergeometrie. Prozess- und Zustandsdiagramme verwenden globale Graph-Ränge. Lange Ketten und
+große Ranglagen können in Lesereihenfolge umbrochen werden; gruppierte Ränge
+bleiben auf einer gemeinsamen Achse, außer bei ausdrücklich umbrochenen, disjunkten
+Rangintervallen. Geordnete Formen behalten die deklarierte
 Gruppen- und Lesereihenfolge. Zeitachsen erfinden keine Zeitabstände, Sequenzen
 keine zusätzlichen Akteure oder Lifelines. Jede sichtbare Karte und Beziehung
 bleibt an ihrer semantischen Quelle gebunden. Die Standarddarstellung und
