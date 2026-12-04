@@ -35,6 +35,7 @@ from .json_fidelity import (
 )
 from .native_diagram import (
     AdaptivePreviewUnavailable,
+    AdaptivePrintProfile,
     render_adaptive_knowledge_map,
     render_native_diagram,
     render_native_editing_document,
@@ -342,6 +343,19 @@ def _projected_file_records(
     ]
 
 
+def parse_print_profile(value: str) -> AdaptivePrintProfile:
+    """Parse one bounded canonical render-option key, not semantic JSON."""
+    match = re.fullmatch(r"(A4|A3),(auto|portrait|landscape),(0|5),(12|14|16|18|20|24)", value)
+    if match is None:
+        raise NativeViewerError("invalid native print profile")
+    paper, orientation, margin, font = match.groups()
+    return AdaptivePrintProfile(int(font), paper, orientation, int(margin))
+
+
+def print_profile_key(profile: AdaptivePrintProfile) -> str:
+    return f"{profile.paper_size},{profile.orientation},{profile.margin_mm},{profile.font_size}"
+
+
 def build_native_viewer(
     source: Mapping[str, Any],
     output_dir: Path,
@@ -350,6 +364,7 @@ def build_native_viewer(
     public_base_path: str = "",
     adaptive_preview: bool = False,
     adaptive_time_budget_seconds: float | None = None,
+    print_profile: AdaptivePrintProfile | None = None,
 ) -> dict[str, object]:
     """Build one deterministic, fully local interaction bundle.
 
@@ -387,6 +402,10 @@ def build_native_viewer(
     if document_mode:
         if adaptive_preview:
             raise NativeViewerError("adaptive preview requires a knowledge-map representation")
+        if print_profile is not None:
+            raise AdaptivePreviewUnavailable(
+                "print profile requires a knowledge-map representation"
+            )
         try:
             canvas = editing_document_to_json_canvas(source)
             model = json_canvas_to_editing_document(
@@ -399,7 +418,14 @@ def build_native_viewer(
         semantic_mode = "editable-document"
     else:
         model = validate_representation_input(source)
-        if adaptive_preview:
+        if print_profile is not None:
+            # An explicitly requested layout must not silently return the
+            # standard renderer with different font and paper geometry.
+            svg = render_adaptive_knowledge_map(
+                model, time_budget_seconds=adaptive_time_budget_seconds,
+                print_profile=print_profile,
+            )
+        elif adaptive_preview:
             try:
                 svg = render_adaptive_knowledge_map(
                     model, time_budget_seconds=adaptive_time_budget_seconds,
@@ -615,6 +641,7 @@ def _parser() -> argparse.ArgumentParser:
     build.add_argument("--public-base-path", default="")
     build.add_argument("--adaptive-preview", action="store_true")
     build.add_argument("--adaptive-time-budget", type=float)
+    build.add_argument("--print-profile", type=parse_print_profile)
 
     serve = commands.add_parser("serve", help="serve one local native viewer on loopback")
     serve.add_argument("--input", required=True, type=Path)
@@ -634,6 +661,7 @@ def main(argv: list[str] | None = None) -> int:
                 public_base_path=args.public_base_path,
                 adaptive_preview=args.adaptive_preview,
                 adaptive_time_budget_seconds=args.adaptive_time_budget,
+                print_profile=args.print_profile,
             )
             print(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
             return 0
@@ -643,6 +671,9 @@ def main(argv: list[str] | None = None) -> int:
     except NativeViewerBundleBudgetError as exc:
         print(f"native viewer bundle budget: {exc}", file=sys.stderr)
         return 3
+    except AdaptivePreviewUnavailable as exc:
+        print(f"native print layout unavailable: {exc}", file=sys.stderr)
+        return 4
     raise AssertionError(f"unhandled command: {args.command}")
 
 

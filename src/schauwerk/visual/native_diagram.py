@@ -4463,6 +4463,64 @@ class AdaptivePreviewUnavailable(RepresentationError):
 
 
 @dataclass(frozen=True)
+class AdaptivePrintProfile:
+    """Optional render-only profile; never part of the semantic input digest."""
+
+    font_size: int = CANVAS_DEFAULT_FONT_SIZE
+    paper_size: str = "A4"
+    orientation: str = "auto"
+    margin_mm: int = 5
+
+    def __post_init__(self) -> None:
+        if type(self.font_size) is not int or self.font_size not in CANVAS_FONT_SIZES:
+            raise RepresentationError("unsupported adaptive print font size")
+        if self.paper_size not in ("A4", "A3"):
+            raise RepresentationError("unsupported adaptive print paper size")
+        if self.orientation not in ("auto", "portrait", "landscape"):
+            raise RepresentationError("unsupported adaptive print orientation")
+        if type(self.margin_mm) is not int or self.margin_mm not in (0, 5):
+            raise RepresentationError("unsupported adaptive print margin")
+
+    def fit_scale(self, width: int, height: int) -> float:
+        """Best physical mm per layout unit for one complete page."""
+        short, long = (210, 297) if self.paper_size == "A4" else (297, 420)
+        pairs = ((short, long), (long, short))
+        if self.orientation == "portrait":
+            pairs = pairs[:1]
+        elif self.orientation == "landscape":
+            pairs = pairs[1:]
+        return max(
+            min((w - 2 * self.margin_mm) / width, (h - 2 * self.margin_mm) / height)
+            for w, h in pairs
+        )
+
+
+@dataclass(frozen=True)
+class _AdaptiveTypography:
+    body: int = CANVAS_DEFAULT_FONT_SIZE
+
+    @property
+    def title(self) -> int:
+        return self.body + 4
+
+    @property
+    def edge(self) -> int:
+        return self.body - 1
+
+    @property
+    def heading(self) -> int:
+        return self.body + 12
+
+    @property
+    def card_title_y(self) -> int:
+        return self.title + 14
+
+    @property
+    def card_summary_y(self) -> int:
+        return self.title + 24
+
+
+@dataclass(frozen=True)
 class _AdaptiveCard:
     width: int
     height: int
@@ -4505,7 +4563,9 @@ def _adaptive_lines(value: str, *, size: int, available: float) -> list[str]:
     return result
 
 
-def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
+def _adaptive_card(
+    node: Mapping[str, Any], *, typography: _AdaptiveTypography = _AdaptiveTypography(),
+) -> _AdaptiveCard:
     """Plan a complete card at stable type sizes, before allocating space."""
     candidates = []
     # Keep every previously valid card plan unchanged. Only a card rejected
@@ -4517,27 +4577,29 @@ def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
             try:
                 if conservative:
                     title = tuple(_adaptive_lines(
-                        str(node["label"]), size=20, available=width - 32,
+                        str(node["label"]), size=typography.title, available=width - 32,
                     ))
                     summary = tuple(_adaptive_lines(
-                        str(node["summary"]), size=16, available=width - 32,
+                        str(node["summary"]), size=typography.body, available=width - 32,
                     ))
                 else:
                     title = tuple(_whole_word_lines(
-                        str(node["label"]), size=20, max_width=width - 32,
+                        str(node["label"]), size=typography.title, max_width=width - 32,
                     ))
                     summary = tuple(_whole_word_lines(
-                        str(node["summary"]), size=16, max_width=width - 32,
+                        str(node["summary"]), size=typography.body, max_width=width - 32,
                     ))
             except AdaptivePreviewUnavailable:
                 continue
             if any(
                 _adaptive_text_width(line, size=size) > width - 32
-                for lines, size in ((title, 20), (summary, 16)) for line in lines
+                for lines, size in ((title, typography.title), (summary, typography.body))
+                for line in lines
             ):
                 continue
             height = max(78, math.ceil((
-                44 + 23 * len(title) + (8 + 19 * len(summary) if summary else 0) + 12
+                typography.card_summary_y + (typography.title + 3) * len(title)
+                + (8 + (typography.body + 3) * len(summary) if summary else 0) + 12
             ) / 4) * 4)
             cost = width * height * (1 + .12 * abs(math.log(width / height / 1.6)))
             candidates.append((cost, width, height, title, summary))
@@ -4551,6 +4613,7 @@ def _adaptive_card(node: Mapping[str, Any]) -> _AdaptiveCard:
 
 def render_adaptive_knowledge_map(
     value: Mapping[str, Any], *, time_budget_seconds: float | None = None,
+    print_profile: AdaptivePrintProfile | None = None,
 ) -> str:
     """Experimental complete SVG preview; not the default production renderer.
 
@@ -4572,29 +4635,34 @@ def render_adaptive_knowledge_map(
         raise AdaptivePreviewUnavailable("adaptive preview requires knowledge_map")
     if len(model["nodes"]) > 32 or len(model["edges"]) > 48:
         raise AdaptivePreviewUnavailable("adaptive preview exceeds experimental budget")
-    plans = {n["id"]: _adaptive_card(n) for n in model["nodes"]}
+    if print_profile is not None and not isinstance(print_profile, AdaptivePrintProfile):
+        raise RepresentationError("invalid adaptive print profile")
+    typography = _AdaptiveTypography(
+        print_profile.font_size if print_profile is not None else CANVAS_DEFAULT_FONT_SIZE
+    )
+    plans = {n["id"]: _adaptive_card(n, typography=typography) for n in model["nodes"]}
     label_plans = {}
     recovered_label_sizes = []
     for edge in model["edges"]:
         check_budget()
         label_width = max(100, math.ceil(max(
-            _adaptive_text_width(word, size=15)
+            _adaptive_text_width(word, size=typography.edge)
             for word in str(edge["label"]).split()
         )) + 20)
         original_width = label_width
         label_lines = tuple(_adaptive_lines(
-            str(edge["label"]), size=15, available=label_width-20,
+            str(edge["label"]), size=typography.edge, available=label_width-20,
         ))
         # Only widen labels whose original plan exceeds the line limit.
         # The existing width cap and full-text requirement still apply.
         while len(label_lines) > 8 and label_width < 440:
             label_width = min(440, label_width + 40)
             label_lines = tuple(_adaptive_lines(
-                str(edge["label"]), size=15, available=label_width-20,
+                str(edge["label"]), size=typography.edge, available=label_width-20,
             ))
         if label_width > 440 or len(label_lines) > 8:
             raise AdaptivePreviewUnavailable("adaptive preview: label exceeds text budget")
-        label_height = 26 + 17 * (len(label_lines)-1)
+        label_height = typography.edge + 11 + (typography.edge + 2) * (len(label_lines)-1)
         label_plans[edge["id"]] = (label_width, label_height, label_lines)
         if label_width != original_width:
             recovered_label_sizes.append((label_width, label_height))
@@ -4604,6 +4672,28 @@ def render_adaptive_knowledge_map(
     columns = [
         (g["id"], g["label"], by_group[g["id"]]) for g in model["groups"]
     ]
+    gap, row_gap = 280, 144
+    if recovered_label_sizes:
+        # A recovered label must also fit in the reserved corridors.
+        # Include the 26px clearance on each side of its rectangle.
+        gap = max(gap, max(w for w, _ in recovered_label_sizes) + 56)
+        row_gap = max(row_gap, max(h for _, h in recovered_label_sizes) + 56)
+    if print_profile is not None and label_plans:
+        gap = max(gap, max(w for w, _, _ in label_plans.values()) + 56)
+        row_gap = max(row_gap, max(h for _, h, _ in label_plans.values()) + 56)
+
+    def column_width(members: Sequence[Mapping[str, Any]]) -> int:
+        return max([plans[n["id"]].width for n in members] + [160]) + 36
+
+    def header_geometry(layout_width: int) -> tuple[list[str], list[str], int, int]:
+        titles = _adaptive_lines(model["title"], size=typography.heading, available=layout_width-96)
+        purposes = _adaptive_lines(
+            model["purpose"], size=typography.edge, available=layout_width-96,
+        )
+        purpose_baseline = 82 + typography.body - 16 + (typography.heading + 4) * (len(titles)-1)
+        bottom = max(112, purpose_baseline + (typography.edge + 4) * (len(purposes)-1) + 30)
+        return titles, purposes, purpose_baseline, bottom
+
     if not columns and len(by_group[None]) >= 4:
         # Internal balanced columns are geometry, not semantic groups.
         members = list(by_group[None])
@@ -4618,197 +4708,330 @@ def render_adaptive_knowledge_map(
         if len(neighbors[hub["id"]]) >= max(3, len(neighbors[ranked[1]["id"]])+2):
             members.remove(hub)
             members.insert(len(members)//2, hub)
-        columns = [
-            (None, "", members[i*len(members)//count:(i+1)*len(members)//count])
-            for i in range(count)
-        ]
+        def split_columns(number: int):
+            return [
+                (None, "", members[i*len(members)//number:(i+1)*len(members)//number])
+                for i in range(number)
+            ]
+
+        if print_profile is not None:
+            # Rank bounded, balanced grid shapes by the physical scale of the
+            # complete overview, including real card, corridor and header sizes.
+            # Do not introduce semantic groups or change the source graph.
+            choices = []
+            for number in range(1, min(5, len(members)) + 1):
+                check_budget()
+                candidate = split_columns(number)
+                candidate_width = max(
+                    600, 96 + sum(column_width(nodes) for _, _, nodes in candidate)
+                    + gap * (number - 1)
+                )
+                try:
+                    _, _, _, bottom = header_geometry(candidate_width)
+                except AdaptivePreviewUnavailable:
+                    continue
+                candidate_height = bottom + 28 + typography.body + 28 + 12 + max(
+                    sum(plans[node["id"]].height for node in nodes)
+                    + row_gap * (len(nodes) - 1)
+                    for _, _, nodes in candidate
+                ) + 48
+                choices.append((
+                    -print_profile.fit_scale(candidate_width, candidate_height),
+                    abs(number - count), number,
+                ))
+            if not choices:
+                raise AdaptivePreviewUnavailable("adaptive print: no feasible paper grid")
+            count = min(choices)[2]
+        columns = split_columns(count)
     elif by_group[None]:
         columns.insert(len(columns) // 2, (None, "", by_group[None]))
     columns = _knowledge_map_ordered_columns(columns, model["edges"])
-    nodes: list[dict[str, Any]] = []
-    groups = []
-    x = 48
-    gap, row_gap = 280, 144
-    if recovered_label_sizes:
-        # A recovered label must also fit in the reserved corridors.
-        # Include the 26px clearance on each side of its rectangle.
-        gap = max(gap, max(w for w, _ in recovered_label_sizes) + 56)
-        row_gap = max(row_gap, max(h for _, h in recovered_label_sizes) + 56)
+    def build_geometry(columns_per_row: int):
+        # Groups remain atomic semantic regions. Only the arrangement of
+        # whole columns changes, and only for an explicitly requested print
+        # profile. A one-row candidate preserves the existing geometry.
+        rows = [
+            columns[i:i + columns_per_row]
+            for i in range(0, len(columns), columns_per_row)
+        ]
+        row_widths = [
+            sum(column_width(members) for _, _, members in row)
+            + gap * (len(row) - 1)
+            for row in rows
+        ]
+        width = max(600, 96 + max(row_widths))
+        title_lines, purpose_lines, purpose_y, header_bottom = header_geometry(width)
+        group_top = header_bottom + 28
+        nodes: list[dict[str, Any]] = []
+        groups = []
+        group_headers = {}
+        for row, row_width in zip(rows, row_widths):
+            x = 48 if len(rows) == 1 else (width - row_width) // 2
+            row_bottom = group_top
+            for group_id, label, members in row:
+                col_width = column_width(members)
+                caption_lines = _adaptive_lines(
+                    label, size=typography.body, available=col_width - 36,
+                )
+                header_height = typography.body + 28 + (
+                    typography.body + 3
+                ) * max(0, len(caption_lines) - 1)
+                if group_id is not None:
+                    group_headers[group_id] = (caption_lines, header_height)
+                y = group_top + header_height + 12
+                for n in members:
+                    card = plans[n["id"]]
+                    nodes.append({
+                        "id": n["id"], "type": "text",
+                        "x": x + (col_width - card.width) // 2, "y": y,
+                        "width": card.width, "height": card.height,
+                    })
+                    row_bottom = max(row_bottom, y + card.height)
+                    y += card.height + row_gap
+                if group_id is not None:
+                    group_height = max(header_height + 28, y - row_gap - group_top + 28)
+                    groups.append((group_id, label, x, group_top, col_width, group_height))
+                    row_bottom = max(row_bottom, group_top + group_height)
+                x += col_width + gap
+            group_top = row_bottom + row_gap
+        height = max(
+            [n["y"] + n["height"] for n in nodes]
+            + [gy + gh - 28 for _, _, _, gy, _, gh in groups]
+        ) + 48
+        return (
+            nodes, groups, group_headers, width, height,
+            title_lines, purpose_lines, purpose_y, header_bottom,
+        )
 
-    column_widths = [
-        max([plans[n["id"]].width for n in members] + [160]) + 36
-        for _, _, members in columns
-    ]
-    width = max(600, 96 + sum(column_widths) + gap * (len(columns) - 1))
-    title_lines = _adaptive_lines(model["title"], size=28, available=width-96)
-    purpose_lines = _adaptive_lines(model["purpose"], size=15, available=width-96)
-    purpose_y = 82 + 32 * (len(title_lines)-1)
-    header_bottom = max(112, purpose_y + 19 * (len(purpose_lines)-1) + 30)
-    group_top = header_bottom + 28
-    group_headers = {}
-    for (group_id, label, members), col_width in zip(columns, column_widths):
-        caption_lines = _adaptive_lines(label, size=16, available=col_width-36)
-        header_height = 44 + 19 * max(0, len(caption_lines)-1)
-        if group_id is not None:
-            group_headers[group_id] = (caption_lines, header_height)
-        y = group_top + header_height + 12
-        for n in members:
-            card = plans[n["id"]]
-            nodes.append({
-                "id": n["id"], "type": "text",
-                "x": x + (col_width - card.width) // 2, "y": y,
-                "width": card.width, "height": card.height,
+    def certify(geometry):
+        (
+            nodes, groups, group_headers, width, height,
+            _titles, _purposes, _purpose_y, header_bottom,
+        ) = geometry
+        lookup = {n["id"]: n for n in nodes}
+        obstacles = nodes + [
+            {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
+             "width": gw, "height": group_headers[gid][1]}
+            for i, (gid, _, gx, gy, gw, _) in enumerate(groups)
+        ]
+        if header_bottom > 112:
+            obstacles.append({
+                "id": "header:root", "type": "text", "x": 0, "y": 0,
+                "width": width, "height": header_bottom,
             })
-            y += card.height + row_gap
-        if group_id is not None:
-            groups.append((
-                group_id, label, x, group_top, col_width,
-                max(header_height+28, y-row_gap-group_top+28),
-            ))
-        x += col_width + gap
-    height = max(
-        [n["y"] + n["height"] for n in nodes]
-        + [gy + gh - 28 for _, _, _, gy, _, gh in groups]
-    ) + 48
-    lookup = {n["id"]: n for n in nodes}
-    obstacles = nodes + [
-        {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
-         "width": gw, "height": group_headers[gid][1]}
-        for i, (gid, _, gx, gy, gw, _) in enumerate(groups)
-    ]
-    if header_bottom > 112:
-        obstacles.append({
-            "id": "header:root", "type": "text", "x": 0, "y": 0,
-            "width": width, "height": header_bottom,
-        })
 
-    def box(node):
-        return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
+        def box(node):
+            return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
 
-    def center(node):
-        bx, by, bw, bh = box(node)
-        return bx + bw / 2, by + bh / 2
+        def center(node):
+            bx, by, bw, bh = box(node)
+            return bx + bw / 2, by + bh / 2
 
-    def overlaps(a, b, margin=26):
-        return (a[0] < b[0]+b[2]+margin and b[0] < a[0]+a[2]+margin
-                and a[1] < b[1]+b[3]+margin and b[1] < a[1]+a[3]+margin)
+        def overlaps(a, b, margin=26):
+            return (a[0] < b[0]+b[2]+margin and b[0] < a[0]+a[2]+margin
+                    and a[1] < b[1]+b[3]+margin and b[1] < a[1]+a[3]+margin)
 
-    routes: dict[str, tuple[Any, Any, tuple[float, ...], tuple[str, ...]]] = {}
-    prior: list[dict[str, Any]] = []
-    ordered = sorted(model["edges"], key=lambda e: (
-        -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
-    ))
-    incident: dict[str, list[str]] = defaultdict(list)
-    for edge in ordered:
-        for node_id in {edge["from"], edge["to"]}:
-            incident[node_id].append(edge["id"])
+        routes: dict[str, tuple[Any, Any, tuple[float, ...], tuple[str, ...]]] = {}
+        prior: list[dict[str, Any]] = []
+        ordered = sorted(model["edges"], key=lambda e: (
+            -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
+        ))
+        incident: dict[str, list[str]] = defaultdict(list)
+        for edge in ordered:
+            for node_id in {edge["from"], edge["to"]}:
+                incident[node_id].append(edge["id"])
 
-    def port_lane(node_id: str, edge_id: str) -> tuple[float, float]:
-        siblings = incident[node_id]
-        maximum = (len(siblings) - 1) * 6.0
-        return siblings.index(edge_id) * 12.0 - maximum, maximum
+        def port_lane(node_id: str, edge_id: str) -> tuple[float, float]:
+            siblings = incident[node_id]
+            maximum = (len(siblings) - 1) * 6.0
+            return siblings.index(edge_id) * 12.0 - maximum, maximum
 
-    for edge in ordered:
-        check_budget()
-        sid, tid, eid = edge["from"], edge["to"], edge["id"]
-        source, target = lookup[sid], lookup[tid]
-        sc, tc = center(source), center(target)
-        label_width, label_height, label_lines = label_plans[eid]
-        mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
-        xs = {mid[0], sc[0], tc[0]}
-        ys = {mid[1], sc[1], tc[1]}
-        for obstacle in obstacles:
-            bx, by, bw, bh = box(obstacle)
-            xs.update((bx-label_width/2-26, bx+bw+label_width/2+26))
-            ys.update((by-label_height/2-26, by+bh+label_height/2+26))
-        candidates = []
-        for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
+        for edge in ordered:
             check_budget()
-            for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
-                rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
-                if (rect[0] < 16 or rect[1] < header_bottom or rect[0]+label_width > width-16
-                        or rect[1]+label_height > height-16):
-                    continue
-                cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
-                cost += .4 * math.dist((cx,cy), mid)
-                candidates.append((cost, cx, cy, rect))
-        # Sort cheap geometric candidates first. Only certify the prefix
-        # actually considered for routing; the ordering and 32-valid-candidate
-        # limit are unchanged from the exhaustive collision-first search.
-        obstacle_boxes = tuple(box(n) for n in obstacles)
-        prior_paths = tuple(r.path for r1, r2, _, _ in routes.values() for r in (r1, r2))
-        valid_candidates = 0
-        for _, cx, cy, rect in sorted(candidates):
-            check_budget()
-            if any(overlaps(rect, b) for b in obstacle_boxes):
-                continue
-            if any(_process_svg_path_hits_box(path, rect, padding=8) for path in prior_paths):
-                continue
-            valid_candidates += 1
-            if valid_candidates > 32:
-                break
-            label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
-                     "width": label_width, "height": label_height}
-            sides = sorted(
-                (("left","right"), ("right","left"), ("top","bottom"), ("bottom","top")),
-                key=lambda pair: math.dist(sc, (
-                    cx + {"left":-label_width/2,"right":label_width/2}.get(pair[0],0),
-                    cy + {"top":-label_height/2,"bottom":label_height/2}.get(pair[0],0),
-                )),
-            )
-            for entry, exit_side in sides:
+            sid, tid, eid = edge["from"], edge["to"], edge["id"]
+            source, target = lookup[sid], lookup[tid]
+            sc, tc = center(source), center(target)
+            label_width, label_height, label_lines = label_plans[eid]
+            mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
+            xs = {mid[0], sc[0], tc[0]}
+            ys = {mid[1], sc[1], tc[1]}
+            for obstacle in obstacles:
+                bx, by, bw, bh = box(obstacle)
+                xs.update((bx-label_width/2-26, bx+bw+label_width/2+26))
+                ys.update((by-label_height/2-26, by+bh+label_height/2+26))
+            candidates = []
+            for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
                 check_budget()
-                first = _canvas_smart_route_edge(
-                    source, label, obstacles+[label], to_side=entry,
-                    lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
-                    _reserve_visual_rails=False,
-                    prior_routes=prior[-12:], max_blockers=96,
+                for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
+                    rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
+                    if (rect[0] < 16 or rect[1] < header_bottom or rect[0]+label_width > width-16
+                            or rect[1]+label_height > height-16):
+                        continue
+                    cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
+                    cost += .4 * math.dist((cx,cy), mid)
+                    candidates.append((cost, cx, cy, rect))
+            # Sort cheap geometric candidates first. Only certify the prefix
+            # actually considered for routing; the ordering and 32-valid-candidate
+            # limit are unchanged from the exhaustive collision-first search.
+            obstacle_boxes = tuple(box(n) for n in obstacles)
+            prior_paths = tuple(r.path for r1, r2, _, _ in routes.values() for r in (r1, r2))
+            valid_candidates = 0
+            for _, cx, cy, rect in sorted(candidates):
+                check_budget()
+                if any(overlaps(rect, b) for b in obstacle_boxes):
+                    continue
+                if any(_process_svg_path_hits_box(path, rect, padding=8) for path in prior_paths):
+                    continue
+                valid_candidates += 1
+                if valid_candidates > 32:
+                    break
+                label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
+                         "width": label_width, "height": label_height}
+                sides = sorted(
+                    (("left","right"), ("right","left"), ("top","bottom"), ("bottom","top")),
+                    key=lambda pair: math.dist(sc, (
+                        cx + {"left":-label_width/2,"right":label_width/2}.get(pair[0],0),
+                        cy + {"top":-label_height/2,"bottom":label_height/2}.get(pair[0],0),
+                    )),
                 )
-                if first is None:
-                    continue
-                first_trace = {"from": sid, "to": label["id"], "points": first.points}
-                second = _canvas_smart_route_edge(
-                    label, target, obstacles+[label], from_side=exit_side,
-                    lane=port_lane(tid, eid)[0], max_lane=port_lane(tid, eid)[1],
-                    _reserve_visual_rails=False,
-                    prior_routes=prior[-12:]+[first_trace], max_blockers=96,
+                for entry, exit_side in sides:
+                    check_budget()
+                    first = _canvas_smart_route_edge(
+                        source, label, obstacles+[label], to_side=entry,
+                        lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
+                        _reserve_visual_rails=False,
+                        prior_routes=prior[-12:], max_blockers=96,
+                    )
+                    if first is None:
+                        continue
+                    first_trace = {"from": sid, "to": label["id"], "points": first.points}
+                    second = _canvas_smart_route_edge(
+                        label, target, obstacles+[label], from_side=exit_side,
+                        lane=port_lane(tid, eid)[0], max_lane=port_lane(tid, eid)[1],
+                        _reserve_visual_rails=False,
+                        prior_routes=prior[-12:]+[first_trace], max_blockers=96,
+                    )
+                    if second is None:
+                        continue
+                    if any(px < 0 or py < header_bottom or px > width or py > height
+                           for px, py in (*first.points, *second.points)):
+                        continue
+                    routes[eid] = (first, second, rect, label_lines)
+                    obstacles.append(label)
+                    prior.extend((first_trace, {
+                        "from": label["id"], "to": tid, "points": second.points,
+                    }))
+                    break
+                if eid in routes:
+                    break
+            if eid not in routes:
+                raise AdaptivePreviewUnavailable(
+                    f"adaptive preview: no certified relation plan for {eid}"
                 )
-                if second is None:
-                    continue
-                if any(px < 0 or py < header_bottom or px > width or py > height
-                       for px, py in (*first.points, *second.points)):
-                    continue
-                routes[eid] = (first, second, rect, label_lines)
-                obstacles.append(label)
-                prior.extend((first_trace, {
-                    "from": label["id"], "to": tid, "points": second.points,
-                }))
-                break
-            if eid in routes:
-                break
-        if eid not in routes:
-            raise AdaptivePreviewUnavailable(
-                f"adaptive preview: no certified relation plan for {eid}"
-            )
 
-    check_budget()
+        check_budget()
+
+        # Use the actual certified routes, not just the aspect ratio. The
+        # detour ratio compares path lengths with straight-line distances
+        # (or a card-size floor for self-relations).
+        length = 0.0
+        direct = 0.0
+        for edge in ordered:
+            first, second, _, _ = routes[edge["id"]]
+            points = (*first.points, *second.points)
+            length += sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+            source, target = lookup[edge["from"]], lookup[edge["to"]]
+            direct += max(
+                math.dist(center(source), center(target)),
+                min(source["width"], source["height"]),
+            )
+        return lookup, routes, port_lane, box, length / max(1.0, direct)
+
+    if print_profile is None or not model["groups"] or len(columns) < 2:
+        # Keep the no-profile path (including all historic golden geometry)
+        # and the existing ungrouped print grid unchanged.
+        geometry = build_geometry(len(columns))
+        certified = certify(geometry)
+    else:
+        # Generate inexpensive candidate geometries first, then certify a
+        # small deterministic shortlist under the same shared time budget.
+        # Always include the previous single-row arrangement for comparison.
+        counts = sorted({*range(1, min(5, len(columns)) + 1), len(columns)})
+        candidates = []
+        last_failure = None
+        for count in counts:
+            check_budget()
+            try:
+                candidate = build_geometry(count)
+            except AdaptivePreviewUnavailable as exc:
+                last_failure = exc
+                continue
+            scale = print_profile.fit_scale(candidate[3], candidate[4])
+            candidates.append((-scale, count, candidate))
+        candidates.sort(key=lambda item: item[:2])
+        shortlist = candidates[:2]
+        baseline = next((item for item in candidates if item[1] == len(columns)), None)
+        if baseline is not None and baseline not in shortlist:
+            shortlist.append(baseline)
+        remaining = [item for item in candidates if item not in shortlist]
+        best = None
+        for index, (negative_scale, count, candidate) in enumerate(shortlist + remaining):
+            if index >= len(shortlist) and best is not None:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            try:
+                result = certify(candidate)
+            except AdaptivePreviewUnavailable as exc:
+                last_failure = exc
+                continue
+            # A larger physical font is valuable only with reasonable
+            # routing. Penalize excessive detours; complete label-safe
+            # certification is a hard prerequisite, never a score tradeoff.
+            detour = result[4]
+            score = -negative_scale / max(1.0, detour / 1.4)
+            rank = (-score, negative_scale, detour, count)
+            if best is None or rank < best[0]:
+                best = (rank, candidate, result)
+        if best is None:
+            raise AdaptivePreviewUnavailable(
+                "adaptive print: no certified grouped paper layout"
+            ) from last_failure
+        _, geometry, certified = best
+
+    (
+        nodes, groups, group_headers, width, height,
+        title_lines, purpose_lines, purpose_y, header_bottom,
+    ) = geometry
+    lookup, routes, port_lane, box, _detour = certified
+    profile_attributes = (
+        f'data-print-paper="{print_profile.paper_size}" '
+        f'data-print-orientation="{print_profile.orientation}" '
+        f'data-print-margin-mm="{print_profile.margin_mm}" '
+        f'data-print-font-size="{print_profile.font_size}" '
+        if print_profile is not None else ""
+    )
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="{width}" height="{height}" role="img" aria-labelledby="native-diagram-title" '
         f'data-renderer="schauwerk-native-diagram-v1" data-layout="adaptive-preview" '
         f'data-visual-grammar="{_xml_escape(GRAMMAR_SCHEMA_VERSION)}" data-intent="knowledge_map" '
-        f'data-adaptive-header-bottom="{header_bottom}" '
+        f'data-adaptive-header-bottom="{header_bottom}" {profile_attributes}'
         f'data-input-digest="{_xml_escape(str(model["input_digest"]))}">',
         f'<title id="native-diagram-title">{_xml_escape(model["title"])}</title>',
         f'<desc>{_xml_escape(model["purpose"])}</desc>',
         f'<rect width="{width}" height="{height}" fill="#f8fafc"/>',
     ]
     lines.extend(_marker_definitions())
-    lines.extend(_svg_text_lines(title_lines, x=48, y=52, line_height=32,
-                                 size=28, weight=750, color="#172033"))
-    lines.extend(_svg_text_lines(purpose_lines, x=48, y=purpose_y, line_height=19,
-                                 size=15, weight=400, color="#52606d"))
+    lines.extend(_svg_text_lines(
+        title_lines, x=48, y=typography.heading + 24, line_height=typography.heading + 4,
+        size=typography.heading, weight=750, color="#172033",
+    ))
+    lines.extend(_svg_text_lines(
+        purpose_lines, x=48, y=purpose_y, line_height=typography.edge + 4,
+        size=typography.edge, weight=400, color="#52606d",
+    ))
     for gid, caption, gx, gy, gw, gh in groups:
         lines.extend((
             f'<g id="native-group-{_xml_escape(gid)}" data-source-kind="group" '
@@ -4818,8 +5041,10 @@ def render_adaptive_knowledge_map(
             f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" rx="14" '
             'fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>',
         ))
-        lines.extend(_svg_text_lines(group_headers[gid][0], x=gx+18, y=gy+28, size=16,
-                                     line_height=19, weight=600, color="#52606d"))
+        lines.extend(_svg_text_lines(
+            group_headers[gid][0], x=gx+18, y=gy+typography.body+12, size=typography.body,
+            line_height=typography.body+3, weight=600, color="#52606d",
+        ))
         lines.append("</g>")
     # Use the same shared cutout contract as the interactive knowledge map.
     protection_id = "native-clip-edge-label-protection"
@@ -4858,9 +5083,11 @@ def render_adaptive_knowledge_map(
             f'clip-path="url(#{protection_id})"{dash_attr}{arrow}/>',
             f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="9" fill="#f8fafc"/>',
         ))
-        lines.extend(_svg_text_lines(label_lines, x=bx+bw/2, y=by+18,
-                                     size=15, line_height=17, weight=600,
-                                     color=color, anchor="middle"))
+        lines.extend(_svg_text_lines(
+            label_lines, x=bx+bw/2, y=by+typography.edge+3,
+            size=typography.edge, line_height=typography.edge+2, weight=600,
+            color=color, anchor="middle",
+        ))
         lines.append("</g>")
     for node in model["nodes"]:
         nid, kind = node["id"], node["kind"]
@@ -4874,11 +5101,15 @@ def render_adaptive_knowledge_map(
             f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" '
             f'rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
         ))
-        lines.extend(_svg_text_lines(card.title, x=bx+16, y=by+34, size=20,
-                                     line_height=23, weight=700, color="#172033"))
-        lines.extend(_svg_text_lines(card.summary, x=bx+16,
-                                     y=by+44+23*len(card.title), size=16,
-                                     line_height=19, weight=400, color="#52606d"))
+        lines.extend(_svg_text_lines(
+            card.title, x=bx+16, y=by+typography.card_title_y, size=typography.title,
+            line_height=typography.title+3, weight=700, color="#172033",
+        ))
+        lines.extend(_svg_text_lines(
+            card.summary, x=bx+16,
+            y=by+typography.card_summary_y+(typography.title+3)*len(card.title),
+            size=typography.body, line_height=typography.body+3, weight=400, color="#52606d",
+        ))
         lines.append("</g>")
     return "\n".join(lines + ["</svg>"]) + "\n"
 

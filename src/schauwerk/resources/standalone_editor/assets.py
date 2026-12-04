@@ -128,9 +128,20 @@ INDEX_HTML = r"""<!doctype html>
             <label class="export-setting">Papierformat
               <select id="pdfPaperSize"><option value="A4" selected>A4</option><option value="A3">A3</option></select>
             </label>
+            <label class="export-setting">Ausrichtung
+              <select id="pdfOrientation"><option value="auto" selected>Automatisch</option><option value="portrait">Hochformat</option><option value="landscape">Querformat</option></select>
+            </label>
             <label class="export-setting">Seitenrand
               <select id="pdfMargin"><option value="5" selected>5 mm (Druck)</option><option value="0">0 mm (digital)</option></select>
             </label>
+            <div id="semanticPrintControls" hidden>
+              <label class="export-setting">Schriftgröße im Drucklayout
+                <select id="semanticPrintFont"><option>12</option><option>14</option><option selected>16</option><option>18</option><option>20</option><option>24</option></select>
+              </label>
+              <p id="semanticPrintState" role="status" aria-live="polite">Standardlayout aktiv</p>
+              <button class="button compact" id="semanticPrintButton" type="button" title="Wissenskarte mit neuer Text- und Seitengeometrie berechnen">Drucklayout (Vorschau)</button>
+              <button class="button compact ghost" id="semanticStandardButton" type="button">Standardlayout</button>
+            </div>
             <label class="export-setting">Zielschrift im Vektordruck
               <select id="pdfTargetFont"><option value="8">8 pt</option><option value="9" selected>9 pt</option><option value="10">10 pt</option><option value="12">12 pt</option><option value="14">14 pt</option></select>
             </label>
@@ -1600,7 +1611,8 @@ export function pdfPageGeometry(imageWidth, imageHeight, options = {}) {
   const size = options.size === "A3" ? "A3" : "A4";
   const marginMm = options.marginMm === 0 ? 0 : 5;
   const [short, long] = size === "A3" ? [297, 420] : [210, 297];
-  const landscape = imageWidth >= imageHeight;
+  const landscape = options.orientation === "landscape" ||
+    (options.orientation !== "portrait" && imageWidth >= imageHeight);
   const [widthMm, heightMm] = landscape ? [long, short] : [short, long];
   const points = (mm) => Math.round(mm * 72 / 25.4 * 100) / 100;
   const pageWidth = points(widthMm);
@@ -1977,6 +1989,7 @@ let currentNativeCanvas = null;
 let currentLegacyXml = null;
 let pendingLegacyFallback = null;
 let currentNativeUrl = null;
+let activeSemanticPrintProfile = null;
 let activeEngine = "legacy";
 let d2PreviewAvailable = false;
 let d2PreviewUrl = null;
@@ -2263,6 +2276,10 @@ function setEngineMode(mode) {
   document.body.classList.toggle("engine-legacy", !native);
   elements.legacyEditButton.hidden = !(native && Boolean(currentLegacyXml));
   elements.contentEditButton.hidden = !(native && Boolean(currentRepresentation));
+  document.querySelector("#semanticPrintControls").hidden = !(
+    native && currentRepresentation?.intent === "knowledge_map"
+  );
+  syncSemanticPrintState();
   if (
     (!native || !currentRepresentation)
     && elements.contentDialog?.open
@@ -2996,6 +3013,7 @@ async function launchNative(load, options = {}) {
   elements.legacyFallbackButton.hidden = true;
   elements.nativeRetryButton.hidden = true;
   if (!preserveActiveFrame) {
+    activeSemanticPrintProfile = null;
     currentNativeUrl = null;
     currentNativeInputDigest = "";
     renderedRepresentation = null;
@@ -3036,6 +3054,7 @@ async function launchNative(load, options = {}) {
     if (loadIntent !== loadIntentGeneration) return;
 
     const headers = { "Content-Type": "application/json" };
+    if (options.printProfile) headers["X-Schauwerk-Print-Profile"] = options.printProfile;
     if (nativeSupersedeToken) {
       headers["X-Schauwerk-Native-Supersede"] = nativeSupersedeToken;
     }
@@ -3074,6 +3093,7 @@ async function launchNative(load, options = {}) {
     if (
       !result ||
       result.renderer !== "schauwerk-native-diagram-v1" ||
+      (result.print_profile || null) !== (options.printProfile || null) ||
       !/^[0-9a-f]{64}$/.test(inputDigest) ||
       !/^[0-9a-f]{32}$/.test(nativeToken)
     ) {
@@ -3092,6 +3112,7 @@ async function launchNative(load, options = {}) {
       );
     }
     currentNativeUrl = nativeUrl;
+    activeSemanticPrintProfile = result.print_profile || null;
     currentNativeInputDigest = inputDigest;
     nativeCanvasRenderStale = false;
     renderedNativeCanvasSnapshot = nativeCanvasSnapshot(currentNativeCanvas);
@@ -3163,6 +3184,25 @@ async function launchNative(load, options = {}) {
       draftSaved: null,
       errorMessage: launchErrorMessage,
     };
+    if (options.layoutOnly && preserveActiveFrame) {
+      // The request changed presentation only. Never mark the unchanged
+      // semantic source as a failed edit or overwrite the user's draft.
+      currentRepresentation = activeRepresentation;
+      renderedRepresentation = activeRenderedRepresentation;
+      currentNativeDocument = activeNativeDocument;
+      currentNativeCanvas = activeNativeCanvas;
+      currentLegacyXml = activeLegacyXml;
+      currentNativeUrl = activeNativeUrl;
+      currentNativeInputDigest = activeNativeInputDigest;
+      nativeCanvasRenderStale = false;
+      editorReady = true;
+      if (elements.frame === activeFrame) activeFrame.inert = false;
+      restoreSemanticPrintSelectors();
+      setEngineMode("native");
+      setError(launchErrorMessage + " Bisherige Ansicht bleibt aktiv.");
+      setStatus("Layout nicht geändert");
+      return launchOutcome;
+    }
     const permanentCandidateRejection = (
       preserveActiveFrame
       && !options.recoveryAttempt
@@ -3673,7 +3713,62 @@ function readPdfOptions() {
   const size = document.querySelector("#pdfPaperSize")?.value === "A3" ? "A3" : "A4";
   const marginMm = document.querySelector("#pdfMargin")?.value === "0" ? 0 : 5;
   const requestedFont = Number(document.querySelector("#pdfTargetFont")?.value);
-  return { size, marginMm, targetFont: [8, 9, 10, 12, 14].includes(requestedFont) ? requestedFont : 9 };
+  const requestedOrientation = document.querySelector("#pdfOrientation")?.value;
+  const orientation = ["portrait", "landscape"].includes(requestedOrientation) ? requestedOrientation : "auto";
+  return { size, marginMm, orientation, targetFont: [8, 9, 10, 12, 14].includes(requestedFont) ? requestedFont : 9 };
+}
+
+function selectedSemanticPrintProfile() {
+  const options = readPdfOptions();
+  const font = Number(document.querySelector("#semanticPrintFont").value);
+  return [12, 14, 16, 18, 20, 24].includes(font)
+    ? [options.size, options.orientation, options.marginMm, font].join(",")
+    : null;
+}
+
+function syncSemanticPrintState() {
+  const state = document.querySelector("#semanticPrintState");
+  if (!activeSemanticPrintProfile || activeEngine !== "native" || !currentNativeUrl) {
+    state.textContent = "Standardlayout aktiv · Drucklayout bei Bedarf berechnen.";
+    return;
+  }
+  const [size, orientation, margin, font] = activeSemanticPrintProfile.split(",");
+  const direction = {auto: "Automatisch", portrait: "Hochformat", landscape: "Querformat"};
+  const pending = activeSemanticPrintProfile !== selectedSemanticPrintProfile();
+  state.textContent = "Aktiv: " + size + " · " + direction[orientation] + " · "
+    + margin + " mm · Schrift " + font
+    + (pending ? " · Änderungen noch nicht angewendet." : "");
+}
+
+function restoreSemanticPrintSelectors() {
+  if (!activeSemanticPrintProfile) return;
+  const [size, orientation, margin, font] = activeSemanticPrintProfile.split(",");
+  document.querySelector("#pdfPaperSize").value = size;
+  document.querySelector("#pdfOrientation").value = orientation;
+  document.querySelector("#pdfMargin").value = margin;
+  document.querySelector("#semanticPrintFont").value = font;
+}
+
+async function rebuildSemanticPrintLayout(useProfile) {
+  if (
+    activeEngine !== "native" || !editorReady || nativeCanvasRenderStale
+    || currentRepresentation?.intent !== "knowledge_map"
+  ) {
+    setStatus("Wissenskarte noch nicht bereit");
+    return;
+  }
+  const profile = useProfile ? selectedSemanticPrintProfile() : null;
+  const load = {
+    nativeRepresentation: currentRepresentation,
+    sourceMetadata: { key: "schauwerkImportFormat", value: "schauwerk-representation-input.v1" },
+  };
+  document.querySelector("#semanticPrintButton").closest("details")?.removeAttribute("open");
+  const result = await launchNative(load, {
+    preserveActiveFrame: true, layoutOnly: true, printProfile: profile,
+  });
+  if (result?.ok) {
+    setStatus(profile ? "Drucklayout berechnet · Quelle unverändert" : "Standardlayout aktiv");
+  }
 }
 
 async function renderedImageToPdfBlob(imageBlob) {
@@ -4134,6 +4229,15 @@ function printNativeVectorPdf() {
 }
 
 function exportDiagram(format) {
+  if (
+    activeEngine === "native" && activeSemanticPrintProfile
+    && ["pdf", "pdf-vector"].includes(format)
+    && activeSemanticPrintProfile !== selectedSemanticPrintProfile()
+  ) {
+    setStatus("Druckoptionen geändert · Drucklayout neu berechnen oder Standardlayout wählen");
+    document.querySelector("#semanticPrintButton").closest("details")?.setAttribute("open", "");
+    return;
+  }
   if (format === "pdf-vector") {
     printNativeVectorPdf();
     return;
@@ -4509,6 +4613,11 @@ elements.projectButton.addEventListener("click", () => {
   if (menu) menu.open = false;
   exportDiagram("drawio");
 });
+for (const id of ["pdfPaperSize", "pdfOrientation", "pdfMargin", "semanticPrintFont"]) {
+  document.getElementById(id).addEventListener("change", syncSemanticPrintState);
+}
+document.querySelector("#semanticPrintButton").addEventListener("click", () => { void rebuildSemanticPrintLayout(true); });
+document.querySelector("#semanticStandardButton").addEventListener("click", () => { void rebuildSemanticPrintLayout(false); });
 elements.fontDefaultInput.addEventListener("change", applyFontPreferenceInput);
 elements.fontDecreaseButton.addEventListener("click", () => {
   if (!editorReady) return setStatus("Editor ist noch nicht bereit");

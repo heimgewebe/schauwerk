@@ -51,6 +51,7 @@ from schauwerk.visual.json_fidelity import (
     assert_javascript_roundtrip_json_numbers,
     parse_json_with_unique_object_members,
 )
+from schauwerk.visual.native_diagram import AdaptivePreviewUnavailable, AdaptivePrintProfile
 from schauwerk.visual.native_document import (
     MAX_NATIVE_CANVAS_ID_BYTES as MAX_NATIVE_CANVAS_ID_BYTES,
 )
@@ -80,6 +81,8 @@ from schauwerk.visual.native_viewer import (
     NativeViewerBundleBudgetError,
     NativeViewerError,
     build_native_viewer,
+    parse_print_profile,
+    print_profile_key,
 )
 from schauwerk.visual.representation import RepresentationError, validate_representation_input
 
@@ -94,6 +97,7 @@ D2_CAPABILITIES_PATH: Final = "/api/renderer-capabilities"
 MAX_D2_PREVIEW_REQUEST_BYTES: Final = 512 * 1024
 NATIVE_IMPORT_SCHEMA: Final = "schauwerk-native-import-request.v1"
 NATIVE_SUPERSEDE_HEADER: Final = "X-Schauwerk-Native-Supersede"
+NATIVE_PRINT_PROFILE_HEADER: Final = "X-Schauwerk-Print-Profile"
 MAX_NATIVE_REQUEST_BYTES: Final = 5 * 1024 * 1024
 MAX_NATIVE_CACHE_BYTES: Final = 32 * 1024 * 1024
 MAX_NATIVE_CACHE_ENTRIES: Final = 32
@@ -712,12 +716,21 @@ def _native_product_input(value: Any) -> dict[str, Any]:
 
 def _native_render_cache_digest(
     normalized: dict[str, Any], *, adaptive_preview: bool = False,
+    print_profile: AdaptivePrintProfile | None = None,
 ) -> str:
     semantic_digest = str(
         normalized.get("input_digest") or normalized.get("source_digest") or ""
     )
     if re.fullmatch(r"[0-9a-f]{64}", semantic_digest) is None:
         raise StandaloneEditorError("native input digest is missing or invalid")
+    if print_profile is not None:
+        if (
+            normalized.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
+            or normalized.get("intent") != "knowledge_map"
+        ):
+            raise StandaloneEditorError("Drucklayout erfordert eine semantische Wissenskarte")
+        identity = "adaptive-print-v1:" + print_profile_key(print_profile) + ":" + semantic_digest
+        return _sha256(identity.encode("ascii"))
     if normalized.get("schema_version") != NATIVE_DOCUMENT_SCHEMA:
         if adaptive_preview:
             return _sha256(("adaptive-preview-v1:" + semantic_digest).encode("ascii"))
@@ -1351,6 +1364,7 @@ def _run_native_viewer_build(
     public_base_path: str,
     timeout_seconds: float,
     adaptive_preview: bool = False,
+    print_profile: AdaptivePrintProfile | None = None,
 ) -> None:
     """Build in a killable child so the absolute request deadline bounds render CPU."""
 
@@ -1387,7 +1401,11 @@ def _run_native_viewer_build(
                 *(
                     ["--adaptive-preview", "--adaptive-time-budget",
                      str(max(0.0, min(18.0, timeout_seconds - 10.0)))]
-                    if adaptive_preview else []
+                    if adaptive_preview or print_profile is not None else []
+                ),
+                *(
+                    ["--print-profile", print_profile_key(print_profile)]
+                    if print_profile is not None else []
                 ),
             ],
             stdout=subprocess.DEVNULL,
@@ -1433,6 +1451,11 @@ def _run_native_viewer_build(
             if returncode == 3:
                 raise NativeViewerBundleBudgetError(
                     "native viewer projected bundle exceeds the 16 MiB bundle budget"
+                )
+            if returncode == 4 and print_profile is not None:
+                raise StandaloneEditorError(
+                    "Drucklayout konnte nicht vollständig und kollisionsfrei berechnet werden. "
+                    "Standardansicht bleibt erhalten."
                 )
             raise NativeViewerError("native viewer subprocess build failed")
     finally:
@@ -1567,6 +1590,7 @@ def _build_native_cache_record(
     deadline_monotonic: float | None = None,
     superseded_record: _NativeCacheRecord | None = None,
     adaptive_preview: bool = False,
+    print_profile: AdaptivePrintProfile | None = None,
 ) -> tuple[_NativeCacheRecord, bool]:
     if _native_viewer_input_size(value) > MAX_NATIVE_VIEWER_INPUT_BYTES:
         raise StandaloneEditorError(
@@ -1666,7 +1690,17 @@ def _build_native_cache_record(
 
         try:
             if deadline_monotonic is None:
-                if adaptive_preview:
+                if print_profile is not None:
+                    try:
+                        build_native_viewer(
+                            value, target, serve_binding=serve_binding,
+                            public_base_path=public_base_path, print_profile=print_profile,
+                        )
+                    except AdaptivePreviewUnavailable as exc:
+                        raise StandaloneEditorError(
+                            "Drucklayout nicht vollständig verfügbar"
+                        ) from exc
+                elif adaptive_preview:
                     build_native_viewer(
                         value, target, serve_binding=serve_binding,
                         public_base_path=public_base_path, adaptive_preview=True,
@@ -1685,6 +1719,7 @@ def _build_native_cache_record(
                     public_base_path=public_base_path,
                     timeout_seconds=remaining,
                     **({"adaptive_preview": True} if adaptive_preview else {}),
+                    **({"print_profile": print_profile} if print_profile is not None else {}),
                 )
                 if time.monotonic() >= deadline_monotonic:
                     raise NativeRequestDeadlineError(
@@ -2399,8 +2434,18 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
                 self.adaptive_preview and normalized.get("intent") == "knowledge_map"
                 and normalized.get("schema_version") != NATIVE_DOCUMENT_SCHEMA
             )
+            print_profile_headers = self.headers.get_all(NATIVE_PRINT_PROFILE_HEADER, [])
+            if len(print_profile_headers) > 1:
+                raise StandaloneEditorError("duplicate native print profile")
+            try:
+                print_profile = (
+                    parse_print_profile(print_profile_headers[0])
+                    if print_profile_headers else None
+                )
+            except NativeViewerError as exc:
+                raise StandaloneEditorError(str(exc)) from exc
             cache_digest = _native_render_cache_digest(
-                normalized, adaptive_preview=adaptive_preview,
+                normalized, adaptive_preview=adaptive_preview, print_profile=print_profile,
             )
             canonical_input = (
                 normalized
@@ -2428,6 +2473,7 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
                 deadline_monotonic=self._request_deadline_at,
                 superseded_record=superseded_record,
                 **({"adaptive_preview": True} if adaptive_preview else {}),
+                **({"print_profile": print_profile} if print_profile is not None else {}),
             )
             token = record.token
         except NativeRequestDeadlineError:
@@ -2463,6 +2509,10 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
                 "input_digest": digest,
                 "renderer": NATIVE_RENDERER,
                 "url": f"{self.public_base_path}/native/{token}/index.html",
+                **(
+                    {"print_profile": print_profile_key(print_profile)}
+                    if print_profile is not None else {}
+                ),
             },
         )
         if delivered:
