@@ -1239,7 +1239,13 @@ if (!/^[0-9a-f]{64}$/.test(inputDigest)) {
   throw new Error("Native viewer input digest is missing or invalid");
 }
 const adaptivePreview = !documentMode && svg.dataset.layout === "adaptive-preview";
-const STORAGE_KEY = `schauwerk.native-viewer.layout.v1.${inputDigest}${adaptivePreview ? ".adaptive" : ""}`;
+const printVariant = adaptivePreview && svg.dataset.printPaper
+  ? [svg.dataset.printPaper, svg.dataset.printOrientation, svg.dataset.printMarginMm, svg.dataset.printFontSize].join(",")
+  : "";
+if (printVariant && !/^(A4|A3),(auto|portrait|landscape),(0|5),(12|14|16|18|20|24)$/.test(printVariant)) {
+  throw new Error("Invalid native print layout identity");
+}
+const STORAGE_KEY = `schauwerk.native-viewer.layout.v1.${inputDigest}${adaptivePreview ? ".adaptive" : ""}${printVariant ? ".print." + printVariant : ""}`;
 const nodes = new Map();
 const baseTransforms = new Map();
 const edges = new Map();
