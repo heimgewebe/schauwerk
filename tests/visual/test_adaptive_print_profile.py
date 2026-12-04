@@ -269,6 +269,18 @@ try {
   assert(svg().dataset.inputDigest===original,"semantic digest changed");
   const firstTitle = svg().querySelector('[data-source-kind="node"] > text');
   assert(firstTitle.getAttribute("font-size")==="28","font unchanged");
+  const profileState = document.querySelector("#semanticPrintState");
+  assert(profileState.textContent.includes("A4 · Hochformat · 5 mm · Schrift 24"),
+    "active profile missing");
+  const orientation = document.querySelector("#pdfOrientation");
+  orientation.value="landscape";
+  orientation.dispatchEvent(new Event("change"));
+  assert(profileState.textContent.includes("noch nicht angewendet"),"pending profile hidden");
+  document.querySelector('[data-export="pdf"]').click();
+  assert(document.querySelector("#status").textContent.includes("Druckoptionen geändert"),
+    "stale PDF allowed");
+  orientation.value="portrait";
+  orientation.dispatchEvent(new Event("change"));
   let pdf;
   const create = URL.createObjectURL.bind(URL);
   URL.createObjectURL = (blob) => {
@@ -293,9 +305,13 @@ try {
   window.fetch=fetchOriginal;
   assert(frame().src===printUrl && ready(),"rejected layout replaced active frame");
   assert(svg().dataset.inputDigest===original,"rejection changed source");
+  assert(document.querySelector("#semanticPrintFont").value==="24","rejection left stale options");
+  assert(!profileState.textContent.includes("noch nicht angewendet"),
+    "rejection left pending layout");
   document.querySelector("#semanticStandardButton").click();
   await waitUntil(()=>ready() && !svg().dataset.printFontSize,"standard restored");
   assert(svg().dataset.inputDigest===original,"standard changed source");
+  assert(profileState.textContent.includes("Standardlayout aktiv"),"standard state missing");
   document.documentElement.dataset.printProbe="pass";
 } catch(error) {
   document.documentElement.dataset.printError=String(error);

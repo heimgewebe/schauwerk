@@ -138,6 +138,7 @@ INDEX_HTML = r"""<!doctype html>
               <label class="export-setting">Schriftgröße im Drucklayout
                 <select id="semanticPrintFont"><option>12</option><option>14</option><option selected>16</option><option>18</option><option>20</option><option>24</option></select>
               </label>
+              <p id="semanticPrintState" role="status" aria-live="polite">Standardlayout aktiv</p>
               <button class="button compact" id="semanticPrintButton" type="button" title="Wissenskarte mit neuer Text- und Seitengeometrie berechnen">Drucklayout (Vorschau)</button>
               <button class="button compact ghost" id="semanticStandardButton" type="button">Standardlayout</button>
             </div>
@@ -1988,6 +1989,7 @@ let currentNativeCanvas = null;
 let currentLegacyXml = null;
 let pendingLegacyFallback = null;
 let currentNativeUrl = null;
+let activeSemanticPrintProfile = null;
 let activeEngine = "legacy";
 let d2PreviewAvailable = false;
 let d2PreviewUrl = null;
@@ -2277,6 +2279,7 @@ function setEngineMode(mode) {
   document.querySelector("#semanticPrintControls").hidden = !(
     native && currentRepresentation?.intent === "knowledge_map"
   );
+  syncSemanticPrintState();
   if (
     (!native || !currentRepresentation)
     && elements.contentDialog?.open
@@ -3010,6 +3013,7 @@ async function launchNative(load, options = {}) {
   elements.legacyFallbackButton.hidden = true;
   elements.nativeRetryButton.hidden = true;
   if (!preserveActiveFrame) {
+    activeSemanticPrintProfile = null;
     currentNativeUrl = null;
     currentNativeInputDigest = "";
     renderedRepresentation = null;
@@ -3089,7 +3093,7 @@ async function launchNative(load, options = {}) {
     if (
       !result ||
       result.renderer !== "schauwerk-native-diagram-v1" ||
-      (options.printProfile && result.print_profile !== options.printProfile) ||
+      (result.print_profile || null) !== (options.printProfile || null) ||
       !/^[0-9a-f]{64}$/.test(inputDigest) ||
       !/^[0-9a-f]{32}$/.test(nativeToken)
     ) {
@@ -3108,6 +3112,7 @@ async function launchNative(load, options = {}) {
       );
     }
     currentNativeUrl = nativeUrl;
+    activeSemanticPrintProfile = result.print_profile || null;
     currentNativeInputDigest = inputDigest;
     nativeCanvasRenderStale = false;
     renderedNativeCanvasSnapshot = nativeCanvasSnapshot(currentNativeCanvas);
@@ -3192,6 +3197,7 @@ async function launchNative(load, options = {}) {
       nativeCanvasRenderStale = false;
       editorReady = true;
       if (elements.frame === activeFrame) activeFrame.inert = false;
+      restoreSemanticPrintSelectors();
       setEngineMode("native");
       setError(launchErrorMessage + " Bisherige Ansicht bleibt aktiv.");
       setStatus("Layout nicht geändert");
@@ -3712,6 +3718,37 @@ function readPdfOptions() {
   return { size, marginMm, orientation, targetFont: [8, 9, 10, 12, 14].includes(requestedFont) ? requestedFont : 9 };
 }
 
+function selectedSemanticPrintProfile() {
+  const options = readPdfOptions();
+  const font = Number(document.querySelector("#semanticPrintFont").value);
+  return [12, 14, 16, 18, 20, 24].includes(font)
+    ? [options.size, options.orientation, options.marginMm, font].join(",")
+    : null;
+}
+
+function syncSemanticPrintState() {
+  const state = document.querySelector("#semanticPrintState");
+  if (!activeSemanticPrintProfile || activeEngine !== "native" || !currentNativeUrl) {
+    state.textContent = "Standardlayout aktiv · Drucklayout bei Bedarf berechnen.";
+    return;
+  }
+  const [size, orientation, margin, font] = activeSemanticPrintProfile.split(",");
+  const direction = {auto: "Automatisch", portrait: "Hochformat", landscape: "Querformat"};
+  const pending = activeSemanticPrintProfile !== selectedSemanticPrintProfile();
+  state.textContent = "Aktiv: " + size + " · " + direction[orientation] + " · "
+    + margin + " mm · Schrift " + font
+    + (pending ? " · Änderungen noch nicht angewendet." : "");
+}
+
+function restoreSemanticPrintSelectors() {
+  if (!activeSemanticPrintProfile) return;
+  const [size, orientation, margin, font] = activeSemanticPrintProfile.split(",");
+  document.querySelector("#pdfPaperSize").value = size;
+  document.querySelector("#pdfOrientation").value = orientation;
+  document.querySelector("#pdfMargin").value = margin;
+  document.querySelector("#semanticPrintFont").value = font;
+}
+
 async function rebuildSemanticPrintLayout(useProfile) {
   if (
     activeEngine !== "native" || !editorReady || nativeCanvasRenderStale
@@ -3720,11 +3757,7 @@ async function rebuildSemanticPrintLayout(useProfile) {
     setStatus("Wissenskarte noch nicht bereit");
     return;
   }
-  const options = readPdfOptions();
-  const font = Number(document.querySelector("#semanticPrintFont").value);
-  const profile = useProfile && [12, 14, 16, 18, 20, 24].includes(font)
-    ? [options.size, options.orientation, options.marginMm, font].join(",")
-    : null;
+  const profile = useProfile ? selectedSemanticPrintProfile() : null;
   const load = {
     nativeRepresentation: currentRepresentation,
     sourceMetadata: { key: "schauwerkImportFormat", value: "schauwerk-representation-input.v1" },
@@ -4196,6 +4229,15 @@ function printNativeVectorPdf() {
 }
 
 function exportDiagram(format) {
+  if (
+    activeEngine === "native" && activeSemanticPrintProfile
+    && ["pdf", "pdf-vector"].includes(format)
+    && activeSemanticPrintProfile !== selectedSemanticPrintProfile()
+  ) {
+    setStatus("Druckoptionen geändert · Drucklayout neu berechnen oder Standardlayout wählen");
+    document.querySelector("#semanticPrintButton").closest("details")?.setAttribute("open", "");
+    return;
+  }
   if (format === "pdf-vector") {
     printNativeVectorPdf();
     return;
@@ -4571,6 +4613,9 @@ elements.projectButton.addEventListener("click", () => {
   if (menu) menu.open = false;
   exportDiagram("drawio");
 });
+for (const id of ["pdfPaperSize", "pdfOrientation", "pdfMargin", "semanticPrintFont"]) {
+  document.getElementById(id).addEventListener("change", syncSemanticPrintState);
+}
 document.querySelector("#semanticPrintButton").addEventListener("click", () => { void rebuildSemanticPrintLayout(true); });
 document.querySelector("#semanticStandardButton").addEventListener("click", () => { void rebuildSemanticPrintLayout(false); });
 elements.fontDefaultInput.addEventListener("change", applyFontPreferenceInput);
