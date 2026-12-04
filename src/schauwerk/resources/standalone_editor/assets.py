@@ -139,7 +139,7 @@ INDEX_HTML = r"""<!doctype html>
                 <select id="semanticPrintFont"><option>12</option><option>14</option><option selected>16</option><option>18</option><option>20</option><option>24</option></select>
               </label>
               <p id="semanticPrintState" role="status" aria-live="polite">Standardlayout aktiv</p>
-              <button class="button compact" id="semanticPrintButton" type="button" title="Wissenskarte mit neuer Text- und Seitengeometrie berechnen">Drucklayout (Vorschau)</button>
+              <button class="button compact" id="semanticPrintButton" type="button" title="Diagramm mit neuer Text- und Seitengeometrie berechnen">Drucklayout (Vorschau)</button>
               <button class="button compact ghost" id="semanticStandardButton" type="button">Standardlayout</button>
             </div>
             <label class="export-setting">Zielschrift im Vektordruck
@@ -2269,6 +2269,12 @@ async function openD2Preview() {
   }
 }
 
+function supportsSemanticPrint(representation) {
+  return ["knowledge_map", "process", "sequence", "state", "timeline", "narrative"].includes(
+    representation?.intent
+  );
+}
+
 function setEngineMode(mode) {
   activeEngine = mode === "native" ? "native" : "legacy";
   const native = activeEngine === "native";
@@ -2277,7 +2283,7 @@ function setEngineMode(mode) {
   elements.legacyEditButton.hidden = !(native && Boolean(currentLegacyXml));
   elements.contentEditButton.hidden = !(native && Boolean(currentRepresentation));
   document.querySelector("#semanticPrintControls").hidden = !(
-    native && currentRepresentation?.intent === "knowledge_map"
+    native && supportsSemanticPrint(currentRepresentation)
   );
   syncSemanticPrintState();
   if (
@@ -3752,9 +3758,9 @@ function restoreSemanticPrintSelectors() {
 async function rebuildSemanticPrintLayout(useProfile) {
   if (
     activeEngine !== "native" || !editorReady || nativeCanvasRenderStale
-    || currentRepresentation?.intent !== "knowledge_map"
+    || !supportsSemanticPrint(currentRepresentation)
   ) {
-    setStatus("Wissenskarte noch nicht bereit");
+    setStatus("Diagramm noch nicht bereit");
     return;
   }
   const profile = useProfile ? selectedSemanticPrintProfile() : null;
@@ -4033,7 +4039,7 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
   const comparable = (value) => String(value ?? "").replace(/\s/gu, "");
   const complete = (value, element) => comparable(value) === comparable(element?.textContent);
   // Standard cards emit a 700-weight kind badge before the actual title;
-  // adaptive cards have only the title. Select the last matching text.
+  // adaptive cards reserve weight 700 for the title. Select the last matching text.
   const textAt = (group, weight = null) => [...group.children].filter(
     (element) => element.localName === "text"
       && (weight === null || element.getAttribute("font-weight") === weight),

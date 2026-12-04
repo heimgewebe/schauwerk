@@ -14,7 +14,9 @@ import pytest
 from schauwerk.visual.native_diagram import (
     AdaptivePreviewUnavailable,
     AdaptivePrintProfile,
+    _adaptive_graph_ranks,
     render_adaptive_knowledge_map,
+    render_adaptive_semantic_print,
 )
 from schauwerk.visual.representation import RepresentationError
 
@@ -166,6 +168,164 @@ def test_print_profile_does_not_silently_truncate_or_fallback():
         render_adaptive_knowledge_map(model, print_profile=AdaptivePrintProfile(24))
 
 
+def _intent_model(intent):
+    if intent in {"process", "narrative"}:
+        filename = "decision-flow-v1.json" if intent == "process" else "narrative-journey-v1.json"
+        return json.loads((FIXTURE.parent / filename).read_text(encoding="utf-8"))
+    model = _model()
+    labels = {
+        "sequence": ["Anfrage senden", "Antwort prüfen", "Auftrag bestätigen", "Beleg empfangen"],
+        "timeline": [
+            "Januar · Vorbereitung", "März · Pilot", "Juni · Auswertung", "Dezember · Bilanz",
+        ],
+        "state": ["Bereit", "Läuft", "Pausiert", "Abgeschlossen"],
+    }[intent]
+    model.update(
+        title={
+            "sequence": "Nachrichtenfolge", "timeline": "Jahresverlauf", "state": "Zustandswechsel",
+        }[intent],
+        purpose="Eine vollständige Darstellung der benannten Beziehungen.",
+        intent=intent, groups=[],
+        nodes=[
+            {"id": f"n{i}", "label": label, "kind": "concept",
+             "summary": "Dieser Schritt oder Zustand besitzt eine eigene Bedeutung."}
+            for i, label in enumerate(labels)
+        ],
+        edges=[
+            {"id": f"e{i}", "from": f"n{i}", "to": f"n{i+1}",
+             "kind": "flow", "label": f"Übergang {i+1}"}
+            for i in range(len(labels)-1)
+        ],
+    )
+    if intent == "state":
+        model["edges"].extend([
+            {"id": "resume", "from": "n2", "to": "n1", "kind": "feedback", "label": "fortsetzen"},
+            {"id": "repeat", "from": "n1", "to": "n1", "kind": "flow", "label": "erneut prüfen"},
+        ])
+    return model
+
+
+def _bounds(item):
+    rect = item.find(SVG + "rect")
+    return tuple(float(rect.get(k)) for k in ("x", "y", "width", "height"))
+
+
+@pytest.mark.parametrize("intent", ["process", "sequence", "state", "timeline", "narrative"])
+def test_semantic_intent_profiles_keep_every_source_item_and_route(intent):
+    model = _intent_model(intent)
+    source = json.dumps(model, sort_keys=True)
+    roots = []
+    for orientation in ("portrait", "landscape"):
+        profile = AdaptivePrintProfile(24, "A4", orientation, 5)
+        svg = render_adaptive_semantic_print(model, print_profile=profile)
+        root = ET.fromstring(svg)
+        roots.append(root)
+        assert root.get("data-intent") == intent
+        assert root.get("data-print-orientation") == orientation
+        assert root.get("data-print-strategy").startswith(
+            "rank-" if intent in {"process", "state"} else "ordered-"
+        )
+        items = _source_items(root)
+        assert set(items) == {
+            item["id"] for kind in ("groups", "nodes", "edges") for item in model[kind]
+        }
+        w, h = _dimensions(root)
+        for node in model["nodes"]:
+            item = items[node["id"]]
+            x, y, nw, nh = _bounds(item)
+            assert x >= 0 and y >= 0 and x+nw <= w and y+nh <= h
+            texts = item.findall(SVG + "text")
+            assert _text(texts[0]) == node["label"]
+            assert _text(texts[1]) == node["summary"]
+            assert texts[0].get("font-size") == "28"
+            assert texts[1].get("font-size") == "24"
+            assert len(texts) == 3 and texts[2].get("font-size") == "21"
+            assert _text(texts[2]) == {
+                "human": "MENSCH", "system": "SYSTEM", "service": "DIENST",
+                "store": "SPEICHER", "decision": "ENTSCHEIDUNG", "risk": "RISIKO",
+                "action": "HANDLUNG", "evidence": "EVIDENZ", "concept": "KONZEPT",
+            }[node["kind"]]
+            if node.get("group"):
+                gx, gy, gw, gh = _bounds(items[node["group"]])
+                assert gx <= x and gy <= y and x+nw <= gx+gw and y+nh <= gy+gh
+        for edge in model["edges"]:
+            item = items[edge["id"]]
+            assert item.get("data-route") == "adaptive-label-waypoint"
+            assert _text(item.find(SVG + "text")) == edge["label"]
+            assert item.find(SVG + "path").get("d")
+            for point in item.get("data-route-points").split(";"):
+                x, y = map(float, point.split(","))
+                assert 0 <= x <= w and 0 <= y <= h
+        assert svg == render_adaptive_semantic_print(model, print_profile=profile)
+    assert roots[0].get("data-input-digest") == roots[1].get("data-input-digest")
+    assert json.dumps(model, sort_keys=True) == source
+
+
+@pytest.mark.parametrize("intent", ["sequence", "timeline", "narrative"])
+def test_ordered_print_preserves_reading_order_within_group(intent):
+    model = _intent_model(intent)
+    # Unequal text heights must not reorder the row. The center of every
+    # row is shared (up to integer rounding).
+    model["nodes"][0]["summary"] += " Eine weitere erklärende Aussage."
+    root = ET.fromstring(render_adaptive_semantic_print(
+        model, print_profile=AdaptivePrintProfile(24, "A4", "landscape", 5),
+    ))
+    items = _source_items(root)
+    for group_id in {node.get("group") for node in model["nodes"]}:
+        ids = [node["id"] for node in model["nodes"] if node.get("group") == group_id]
+
+        def center(node_id):
+            x, y, w, h = _bounds(items[node_id])
+            return x+w/2, y+h/2
+
+        for first, second in zip(ids, ids[1:]):
+            x1, y1 = center(first)
+            x2, y2 = center(second)
+            assert y2 > y1 + 1 or (abs(y2-y1) <= 1 and x2 > x1)
+
+
+def test_process_rank_respects_branches_instead_of_input_order():
+    model = _intent_model("process")
+    model["groups"] = []
+    model["nodes"] = [{**node, "group": None} for node in reversed(model["nodes"])]
+    root = ET.fromstring(render_adaptive_semantic_print(
+        model, print_profile=AdaptivePrintProfile(16, "A4", "landscape", 5),
+    ))
+    items = _source_items(root)
+    axis = 0 if root.get("data-print-strategy") == "rank-horizontal" else 1
+
+    def position(node_id):
+        x, y, w, h = _bounds(items[node_id])
+        return (x+w/2, y+h/2)[axis]
+
+    for edge in model["edges"]:
+        if edge["kind"] != "feedback":
+            assert position(edge["from"]) < position(edge["to"])
+    assert abs(position("request")-position("live_state")) <= 1
+
+
+def test_state_cycles_share_rank_and_all_transitions_survive():
+    model = _intent_model("state")
+    ranks = _adaptive_graph_ranks(model)
+    assert ranks["n0"] < ranks["n1"] == ranks["n2"] < ranks["n3"]
+    svg = render_adaptive_semantic_print(model, print_profile=AdaptivePrintProfile(16))
+    assert "native-edge-resume" in svg and "native-edge-repeat" in svg
+
+
+def test_unsupported_print_intent_and_budget_fail_explicitly():
+    model = _intent_model("process")
+    model["intent"] = "architecture"
+    with pytest.raises(AdaptivePreviewUnavailable, match="unsupported intent"):
+        render_adaptive_semantic_print(model, print_profile=AdaptivePrintProfile())
+    model["intent"] = "process"
+    with pytest.raises(AdaptivePreviewUnavailable, match="budget"):
+        render_adaptive_semantic_print(
+            model, print_profile=AdaptivePrintProfile(), time_budget_seconds=0,
+        )
+    with pytest.raises(AdaptivePreviewUnavailable, match="requires knowledge_map"):
+        render_adaptive_knowledge_map(model)
+
+
 def test_print_profile_real_browser_text_and_boxes(tmp_path):
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if chrome is None:
@@ -173,16 +333,21 @@ def test_print_profile_real_browser_text_and_boxes(tmp_path):
             pytest.fail("Chrome required for adaptive print geometry")
         pytest.skip("Chrome unavailable")
     pages = []
-    for grouped, orientation in ((False, "landscape"), (True, "landscape"), (True, "portrait")):
-        for size in (12, 24):
-            svg = render_adaptive_knowledge_map(
-                _model(grouped=grouped),
-                print_profile=AdaptivePrintProfile(size, "A4", orientation, 5),
-            )
-            # SVG IDs are local to the individual documents, not duplicated
-            # in one shared DOM where clip/marker URL lookup could alias.
-            page = tmp_path / f"diagram-{grouped}-{orientation}-{size}.html"
-            page.write_text("<html><body>" + svg + """
+    cases = [
+        (f"knowledge-{grouped}", _model(grouped=grouped), orientation, size)
+        for grouped, orientation in ((False, "landscape"), (True, "landscape"), (True, "portrait"))
+        for size in (12, 24)
+    ]
+    cases.extend((intent, _intent_model(intent), "portrait", 24)
+                 for intent in ("process", "sequence", "timeline", "state", "narrative"))
+    for name, model, orientation, size in cases:
+        svg = render_adaptive_semantic_print(
+            model, print_profile=AdaptivePrintProfile(size, "A4", orientation, 5),
+        )
+        # SVG IDs are local to the individual documents, not duplicated
+        # in one shared DOM where clip/marker URL lookup could alias.
+        page = tmp_path / f"diagram-{name}-{orientation}-{size}.html"
+        page.write_text("<html><body>" + svg + """
 <script>
 const svg=document.querySelector("svg"), view=svg.viewBox.baseVal;
 const boxes=[], groupBoxes=[], issues=[];
@@ -213,7 +378,7 @@ for(const t of svg.querySelectorAll(":scope > text"))
   if(!inside(t.getBBox(),view))issues.push("heading outside");
 document.documentElement.dataset.printAudit=issues.length ? issues.join("; ") : "pass";
 </script></body></html>""", encoding="utf-8")
-            pages.append(page)
+        pages.append(page)
     for i, page in enumerate(pages):
         proc = subprocess.run(
             [chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
@@ -225,7 +390,8 @@ document.documentElement.dataset.printAudit=issues.length ? issues.join("; ") : 
         assert 'data-print-audit="pass"' in proc.stdout, proc.stdout[:3000]
 
 
-def test_product_print_profile_switch_pdf_and_rejected_layout(tmp_path):
+@pytest.mark.parametrize("intent", ["knowledge_map", "process"])
+def test_product_print_profile_switch_pdf_and_rejected_layout(tmp_path, intent):
     import sys
 
     from test_standalone_editor_single_workspace import _run_workspace_browser_probe
@@ -290,6 +456,28 @@ try {
   document.querySelector('[data-export="pdf"]').click();
   await waitUntil(()=>pdf,"PDF not generated");
   assert((await pdf.text()).includes("/MediaBox [0 0 595.28 841.89]"),"wrong A4 orientation");
+  const vectorDoc = document.implementation.createHTMLDocument("Adaptive vector print");
+  const originalOpen = window.open;
+  window.open = () => ({document: vectorDoc, closed: false, opener: window,
+    focus() {}, print() {}});
+  try {
+    document.querySelector('[data-export="pdf-vector"]').click();
+    await waitUntil(()=>vectorDoc.body.querySelector("svg"), "adaptive vector print");
+    const printSvg = vectorDoc.body.querySelector("svg");
+    assert(!printSvg.hasAttribute("data-input-digest"),"vector export must strip input digest");
+    assert(svg().dataset.inputDigest===original,"vector print changed active source");
+    const content = (root) => [...root.querySelectorAll("g[data-source-kind][data-source-id]")]
+      .map(g=>[g.dataset.sourceKind,g.dataset.sourceId,
+        [...g.querySelectorAll(":scope > text")].map(t=>t.textContent)]);
+    assert(JSON.stringify(content(printSvg))===JSON.stringify(content(svg())),
+      "vector print changed visible semantic content");
+    assert(printSvg.dataset.intent===svg().dataset.intent,"vector print changed intent");
+    assert(printSvg.querySelectorAll('[data-source-kind="node"]').length===
+      svg().querySelectorAll('[data-source-kind="node"]').length,"vector print omitted cards");
+    assert(!vectorDoc.querySelector(".print-text-appendix"),
+      "complete adaptive text unexpectedly requires appendix");
+    assert(frame().src===printUrl,"vector print replaced the active layout");
+  } finally { window.open=originalOpen; }
   const fetchOriginal=window.fetch;
   window.fetch=(url,options)=>{
     if(options?.headers?.["X-Schauwerk-Print-Profile"])
@@ -317,7 +505,9 @@ try {
   document.documentElement.dataset.printError=String(error);
   document.documentElement.dataset.printProbe="fail";
 }
-""".replace("SOURCE", json.dumps(_model(), ensure_ascii=False))
+""".replace("SOURCE", json.dumps(
+        _model() if intent == "knowledge_map" else _intent_model(intent), ensure_ascii=False,
+    ))
     (output / "print-probe.js").write_text(probe, encoding="utf-8")
     index = output / "index.html"
     index.write_text(

@@ -318,3 +318,22 @@ Siehe `docs/integration/source-adapters-v1.md` und `docs/operations/durable-oper
 - SW-021: deterministische Offline-SVG-Vorschau, Auto-Size-/Überlappungsprüfung und semantischer Baselinevergleich vor Providerkontakt
 
 Siehe `docs/roadmap.md`.
+
+### Schaubild: semantisches Drucklayout
+
+Im nativen Editor kann das Drucklayout für Wissenskarten, Prozesse, Sequenzen,
+Zustandsdiagramme, Zeitachsen und narrative Diagramme separat berechnet werden.
+A4/A3, Orientierung, Rand und intrinsische Schriftgröße bestimmen die
+Papiergeometrie. Prozess- und Zustandsdiagramme verwenden Graph-Ränge
+(zyklische Zustände bleiben zusammen); geordnete Formen behalten die deklarierte
+Gruppen- und Lesereihenfolge. Zeitachsen erfinden keine Zeitabstände, Sequenzen
+keine zusätzlichen Akteure oder Lifelines. Jede sichtbare Karte und Beziehung
+bleibt an ihrer semantischen Quelle gebunden. Die Standarddarstellung und
+editierbare Canvas-Geometrie bleiben unverändert.
+
+Die Vorschau verwendet ein begrenztes Layout- und Routingbudget. Ist eine
+vollständige Darstellung nicht möglich, bleibt die aktive Ansicht erhalten.
+Ein Einseiten-Überblick kann bei dichten Diagrammen kleine physische Schrift
+erfordern; die Vektor-Lesefassung bietet dann mehrere Papierseiten. Eine
+größere intrinsische Schriftgröße ist keine Garantie für proportional größere
+Druckschrift, weil Karten, Zeilenumbrüche und Papierfit gemeinsam wirken.
