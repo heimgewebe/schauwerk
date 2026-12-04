@@ -590,3 +590,141 @@ try {
         chrome, output, tmp_path, 1200, 900, "printProbe", "printError",
         timeout_seconds=100,
     )
+
+
+def test_dense_paper_tiles_preserve_cards_labels_and_navigation(tmp_path):
+    """The real OKJA graph must have complete labels at a common page scale."""
+    import sys
+
+    from test_standalone_editor_single_workspace import _run_workspace_browser_probe
+
+    from schauwerk.visual.standalone_editor import build_standalone_editor
+
+    if os.environ.get("CI") and sys.version_info[:2] != (3, 12):
+        pytest.skip("product browser probe runs on the Python 3.12 CI lane")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if chrome is None:
+        if os.environ.get("CI"):
+            pytest.fail("Chrome required for dense print regression")
+        pytest.skip("Chrome unavailable")
+    source = json.loads(
+        (Path(__file__).resolve().parents[2] / "tests/fixtures/okja-knowledge-map-v1.json")
+        .read_text(encoding="utf-8")
+    )
+    assert (len(source["nodes"]), len(source["edges"])) == (26, 45)
+    output = tmp_path / "editor"
+    build_standalone_editor(output)
+    probe = r"""
+const waitUntil = async (predicate, label) => {
+  for (let i=0; i<1800; i++) {
+    if (predicate()) return;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  throw Error(label + ": " + document.querySelector("#status")?.textContent);
+};
+const frame = () => document.querySelector("#editorFrame");
+const svg = () => frame()?.contentDocument?.querySelector("svg[data-input-digest]");
+const ready = () => svg() && !frame().inert && frame().contentDocument.readyState==="complete";
+const assert = (ok, message) => {if(!ok) throw Error(message)};
+try {
+  document.querySelector("#sourceInput").value = JSON.stringify(SOURCE);
+  document.querySelector("#openPasteButton").click();
+  await waitUntil(ready, "standard layout");
+  document.querySelector("#semanticPrintFont").value="24";
+  document.querySelector("#pdfOrientation").value="landscape";
+  document.querySelector("#semanticPrintButton").click();
+  await waitUntil(()=>ready() && svg().dataset.printFontSize==="24","print layout");
+  const original=svg().dataset.inputDigest, originalUrl=frame().src;
+  const draft=localStorage.getItem("schauwerk.native-schaubild.draft.v1");
+  const printDoc=document.implementation.createHTMLDocument("Dense print");
+  let printed=0;
+  const originalOpen=window.open;
+  window.open=()=>({document:printDoc,closed:false,opener:window,
+    focus(){},print(){printed+=1}});
+  try {
+    document.querySelector('[data-export="pdf-vector"]').click();
+    await waitUntil(()=>printDoc.body.querySelector("svg"),"print overview");
+    const detail=[...printDoc.querySelectorAll("button")]
+      .find(b=>/^A4-Lesefassung \(/.test(b.textContent));
+    assert(detail,"detail option missing");
+    assert(printed===0,"overview printed before selection");
+    detail.click();
+    await waitUntil(()=>printed===1,"detail print");
+    const pages=[...printDoc.querySelectorAll(".print-tile-page")];
+    assert(pages.length>1&&pages.length<=16,"invalid tile count");
+    const views=pages.map((page,i)=>{
+      const header=page.querySelector(".print-tile-caption");
+      assert(header?.textContent.includes("Seite "+(i+1)+"/"+pages.length),
+        "page number missing "+i);
+      assert(header.textContent.includes("Zeile ")&&header.textContent.includes("Spalte ")
+        &&header.textContent.includes("Anschluss:"),"page navigation missing");
+      const tile=page.querySelector("svg");
+      assert(tile&&!tile.querySelector("script, image, foreignObject"),"not passive vector");
+      return tile.getAttribute("viewBox").split(/\s+/).map(Number);
+    });
+    assert(views.every(v=>Math.abs(v[2]-views[0][2])<.001
+      &&Math.abs(v[3]-views[0][3])<.001),"inconsistent physical scale");
+    const root=svg(), inverse=root.getScreenCTM().inverse();
+    const points=element=>{
+      const b=element.getBBox(),m=inverse.multiply(element.getScreenCTM());
+      return [b.x,b.x+b.width].flatMap(x=>[b.y,b.y+b.height]
+        .map(y=>[m.a*x+m.c*y+m.e,m.b*x+m.d*y+m.f]));
+    };
+    const contains=(v,p)=>p.every(([a,z])=>a>=v[0]-.001&&a<=v[0]+v[2]+.001
+      &&z>=v[1]-.001&&z<=v[1]+v[3]+.001);
+    const nodes=[...root.querySelectorAll('g[data-source-kind="node"]')];
+    const labels=[...root.querySelectorAll('g[data-source-kind="edge"] > text')];
+    assert(nodes.length===26&&labels.length===45,"unexpected source geometry");
+    for(const node of nodes) {
+      assert(views.some(v=>contains(v,points(node))),"split card "+node.dataset.sourceId);
+    }
+    for(const label of labels) {
+      const id=label.parentElement.dataset.sourceId,p=points(label);
+      assert(views.some((v,i)=>contains(v,p)
+        &&[...pages[i].querySelectorAll('g[data-source-kind="edge"]')]
+          .some(g=>g.dataset.sourceId===id&&[...g.children]
+            .some(t=>t.localName==="text"&&t.textContent===label.textContent))),
+        "no complete visible edge label "+id);
+      for(let i=0;i<pages.length;i++){
+        if(contains(views[i],p))continue;
+        assert(![...pages[i].querySelectorAll('g[data-source-kind="edge"]')]
+          .some(g=>g.dataset.sourceId===id&&[...g.children]
+            .some(t=>t.localName==="text"&&t.textContent===label.textContent)),
+          "clipped duplicate edge label "+id);
+      }
+    }
+    const appendix=[...printDoc.querySelectorAll(".print-text-appendix article")];
+    const completeText=(kind,id)=>appendix.some(a=>a.dataset.sourceKind===kind
+      &&a.dataset.sourceId===id);
+    assert(!printDoc.querySelector('.print-tile-appendix [data-source-kind="node"],'
+      +'.print-tile-appendix [data-source-kind="edge"]'),"unneeded card/edge seam appendix");
+    for(const text of root.querySelectorAll('g[data-source-kind="group"] > text')) {
+      const id=text.parentElement.dataset.sourceId;
+      assert(views.some(v=>contains(v,points(text)))||completeText("group",id),
+        "group label lost "+id);
+    }
+    for(const text of root.querySelectorAll(":scope > text")) {
+      assert(views.some(v=>contains(v,points(text)))||completeText("document",(SOURCE).id),
+        "document text lost");
+    }
+    assert(svg().dataset.inputDigest===original&&frame().src===originalUrl
+      &&localStorage.getItem("schauwerk.native-schaubild.draft.v1")===draft,
+      "printing changed editor state");
+  } finally {window.open=originalOpen;}
+  document.documentElement.dataset.tileProbe="pass";
+} catch(error) {
+  document.documentElement.dataset.tileError=String(error);
+  document.documentElement.dataset.tileProbe="fail";
+}
+""".replace("SOURCE", json.dumps(source, ensure_ascii=False))
+    (output / "tile-probe.js").write_text(probe, encoding="utf-8")
+    index = output / "index.html"
+    index.write_text(
+        index.read_text(encoding="utf-8").replace(
+            "</body>", '<script type="module" src="tile-probe.js"></script></body>'
+        ), encoding="utf-8",
+    )
+    _run_workspace_browser_probe(
+        chrome, output, tmp_path, 1200, 900, "tileProbe", "tileError",
+        timeout_seconds=100,
+    )

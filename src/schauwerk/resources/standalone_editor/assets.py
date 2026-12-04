@@ -1116,10 +1116,30 @@ body.schaubild-vector-print-tiled .print-tile-page {
   overflow: hidden;
   border: 1px solid #cbd5e1;
 }
+body.schaubild-vector-print-tiled .print-tile-page {
+  display: flex;
+  flex-direction: column;
+}
+body.schaubild-vector-print-tiled .print-tile-caption {
+  flex: 0 0 6mm;
+  box-sizing: border-box;
+  padding: 0 2mm;
+  color: #172033;
+  background: #fff;
+  font: 9pt/6mm system-ui, sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid #cbd5e1;
+}
 body.schaubild-vector-print-tiled .print-tile-page > svg {
   display: block;
   width: 100%;
-  height: 100%;
+  flex: 1 1 0;
+  min-height: 0;
+}
+body.schaubild-vector-print:not(.schaubild-vector-print-tiled) > .print-tile-appendix {
+  display: none;
 }
 /* The readable mode is a derived viewBox of the same SVG, not a changed model. */
 @page schauwerk-a4-portrait-0 { size: A4 portrait; margin: 0mm; }
@@ -1169,9 +1189,8 @@ body.schauwerk-a3-landscape-5 { page: schauwerk-a3-landscape-5; --print-content-
     break-after: auto;
   }
   body.schaubild-vector-print-tiled .print-tile-page > svg {
-    display: block;
-    width: 100%;
-    height: 100%;
+    height: calc(var(--print-content-height) - 6.5mm);
+    flex: none;
   }
 }
 
@@ -3966,8 +3985,43 @@ async function exportNative(format) {
   }
 }
 
-/** Plan readable detail tiles from the immutable SVG viewBox and page profile. */
+/** Measure protected elements in source user coordinates, including transforms. */
+function printProtectedBoxes(svg) {
+  if (!svg) return [];
+  try {
+    const inverse = svg.getScreenCTM()?.inverse();
+    if (!inverse) return [];
+    const strict = svg.classList.contains("is-relevance-only");
+    const result = [];
+    for (const group of [svg, ...svg.querySelectorAll("g[data-source-kind][data-source-id]")]) {
+      if (strict && group.classList.contains("is-muted")) continue;
+      const kind = group === svg ? "document" : group.dataset.sourceKind;
+      const items = kind === "node" ? [group]
+        : [...group.children].filter(element => element.localName === "text");
+      for (const [index, element] of items.entries()) {
+        const matrix = element.getScreenCTM();
+        const b = element.getBBox();
+        if (!matrix || ![b.x, b.y, b.width, b.height].every(Number.isFinite)
+            || b.width <= 0 || b.height <= 0) continue;
+        const m = inverse.multiply(matrix);
+        const points = [b.x, b.x + b.width].flatMap(x => [b.y, b.y + b.height]
+          .map(y => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]));
+        const x = points.map(p => p[0]), y = points.map(p => p[1]);
+        if (![...x, ...y].every(Number.isFinite)) continue;
+        result.push({ kind, id: group.dataset.sourceId || "", index,
+          left: Math.min(...x), right: Math.max(...x),
+          top: Math.min(...y), bottom: Math.max(...y) });
+      }
+    }
+    return result;
+  } catch (_) {
+    return [];
+  }
+}
+
+/** Plan readable detail tiles from immutable bounds and physical page profile. */
 function planReadableTiles(svg, options) {
+  const protectedBoxes = options.protectedBoxes || [];
   const bounds = (svg.getAttribute("viewBox") || "").trim()
     .split(/[\s,]+/).map(Number);
   if (bounds.length !== 4 || !bounds.every(Number.isFinite)
@@ -3982,49 +4036,136 @@ function planReadableTiles(svg, options) {
   }
   if (!Number.isFinite(sourceFont)) sourceFont = 14;
   const scale = options.targetFont / sourceFont;
-  // The overlap is included in the size budget, not added after fitting.
-  // Reserve the same 0.5mm vertical tolerance as the print CSS.
+  // 6mm page caption plus 0.5mm print tolerance are physical space, not
+  // an extra scale reduction after computing the target font.
   const maxWidth = page.contentWidth / scale;
-  const maxHeight = (page.contentHeight - 1.42) / scale;
-  const tileCount = (length, maximum, overlapLimit, ratio) => {
-    for (let count = 1; count <= 16; count += 1) {
-      const step = length / count;
-      const overlap = Math.min(overlapLimit, step * ratio);
-      if (step + (count > 2 ? overlap : count === 2 ? overlap / 2 : 0) <= maximum) return count;
+  const maxHeight = (page.contentHeight - 6.5 * 72 / 25.4) / scale;
+  const [left, top, width, height] = bounds;
+  const x = printAxisTiles(left, width, maxWidth, 320, .22,
+    protectedBoxes.map(b => [b.left, b.right]));
+  const y = printAxisTiles(top, height, maxHeight, 120, .14,
+    protectedBoxes.map(b => [b.top, b.bottom]));
+  if (!x || !y || x.length * y.length > 16) return { tooDense: true };
+  if (x.length * y.length <= 1) return null;
+  const uncovered = protectedBoxes.filter(b =>
+    !x.some(([a, z]) => a <= b.left && z >= b.right)
+    || !y.some(([a, z]) => a <= b.top && z >= b.bottom));
+  return { x, y, columns: x.length, rows: y.length, uncovered, protectedBoxes };
+}
+
+/** Cover the entire extent with bounded overlapping intervals. Prefer seams
+ * which leave each protected box fully on at least one of the adjacent pages.
+ * The uniform grid remains the deterministic fallback. */
+function printAxisTiles(start, length, maximum, overlapLimit, ratio, boxes) {
+  const end = start + length;
+  if (length <= maximum) return [[start, end]];
+  for (let count = 2; count <= 16; count += 1) {
+    const step = length / count;
+    const overlap = Math.min(overlapLimit, step * ratio, maximum - step);
+    if (overlap < 0 || step + (count > 2 ? overlap : overlap / 2) > maximum) continue;
+    const half = overlap / 2;
+    const crossings = boxes.filter(([a, b]) => b - a > overlap);
+    const starts = crossings.map(([a]) => a + half).sort((a, b) => a - b);
+    const ends = crossings.map(([, b]) => b - half).sort((a, b) => a - b);
+    const rank = (values, value, inclusive) => {
+      let lo = 0, hi = values.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (values[mid] < value || (inclusive && values[mid] === value)) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const cuts = [start];
+    for (let i = 1; i < count; i += 1) {
+      const ideal = start + i * step;
+      const previous = cuts[i - 1];
+      // Retain enough room for every remaining page, including seam overlap.
+      const lower = Math.max(previous + step * .35,
+        end - (count - i) * (maximum - overlap) - half);
+      const upper = Math.min(end - (count - i) * step * .35,
+        previous + maximum - (i === 1 ? half : overlap));
+      if (lower > upper) break;
+      const candidates = [ideal, lower, upper, ...starts, ...ends];
+      let best = Math.max(lower, Math.min(upper, ideal));
+      let bestCost = Infinity;
+      for (const raw of candidates) {
+        const cut = Math.max(lower, Math.min(upper, raw));
+        const crossing = rank(starts, cut, false) - rank(ends, cut, true);
+        const cost = crossing * 100 + Math.abs(cut - ideal) / step;
+        if (cost < bestCost) { best = cut; bestCost = cost; }
+      }
+      cuts.push(best);
     }
-    return 17;
-  };
-  const columns = tileCount(bounds[2], maxWidth, 320, .22);
-  const rows = tileCount(bounds[3], maxHeight, 120, .14);
-  if (columns * rows <= 1) return null;
-  if (columns * rows > 16) return { tooDense: true };
-  return { bounds, columns, rows };
+    cuts.push(end);
+    if (cuts.length !== count + 1) continue;
+    const tiles = cuts.slice(0, -1).map((cut, i) => [
+      cut - (i ? half : 0), cuts[i + 1] + (i + 1 < count ? half : 0),
+    ]);
+    if (tiles.every(([a, b]) => b > a && b - a <= maximum + 1e-6)) {
+      // Expand shorter edge tiles rather than changing the physical scale.
+      // Every tile retains its entire originally planned interval.
+      const span = Math.max(...tiles.map(([a, b]) => b - a));
+      return tiles.map(([a, b]) => {
+        const left = Math.max(start, Math.min(end - span, (a + b - span) / 2));
+        return [left, left + span];
+      });
+    }
+  }
+  return null;
 }
 
 /** Only the print copy is tiled; the source SVG and document stay unchanged. */
 function buildReadableTiles(printDocument, vector, plan) {
   const host = printDocument.createElement("div");
   host.className = "print-tile-pages";
-  const [left, top, width, height] = plan.bounds;
-  const stepX = width / plan.columns;
-  const stepY = height / plan.rows;
-  // Overlap preserves context and labels at the seam of adjacent pages.
-  const overlapX = Math.min(320, stepX * 0.22);
-  const overlapY = Math.min(120, stepY * 0.14);
+  const edgeBoxes = new Map();
+  for (const b of plan.protectedBoxes) {
+    if (b.kind !== "edge") continue;
+    const list = edgeBoxes.get(b.id) || [];
+    list.push(b);
+    edgeBoxes.set(b.id, list);
+  }
+  const uncovered = new Set(plan.uncovered);
   for (let row = 0; row < plan.rows; row += 1) {
     for (let column = 0; column < plan.columns; column += 1) {
       const tile = printDocument.createElement("section");
       tile.className = "print-tile-page";
+      const index = row * plan.columns + column + 1;
+      const total = plan.rows * plan.columns;
+      const caption = printDocument.createElement("header");
+      caption.className = "print-tile-caption";
+      const neighbors = [
+        column > 0 ? "← " + (index - 1) : "",
+        column + 1 < plan.columns ? "→ " + (index + 1) : "",
+        row > 0 ? "↑ " + (index - plan.columns) : "",
+        row + 1 < plan.rows ? "↓ " + (index + plan.columns) : "",
+      ].filter(Boolean);
+      caption.textContent = "Seite " + index + "/" + total + " · Zeile "
+        + (row + 1) + "/" + plan.rows + " · Spalte " + (column + 1)
+        + "/" + plan.columns + " · Anschluss: " + neighbors.join("  ");
+      tile.appendChild(caption);
       const svg = printDocument.importNode(vector, true);
-      const minX = left + column * stepX - (column ? overlapX / 2 : 0);
-      const maxX = left + (column + 1) * stepX
-        + (column < plan.columns - 1 ? overlapX / 2 : 0);
-      const minY = top + row * stepY - (row ? overlapY / 2 : 0);
-      const maxY = top + (row + 1) * stepY
-        + (row < plan.rows - 1 ? overlapY / 2 : 0);
+      const [minX, maxX] = plan.x[column];
+      const [minY, maxY] = plan.y[row];
       svg.setAttribute("viewBox", [minX, minY, maxX - minX, maxY - minY].join(" "));
       svg.setAttribute("width", "100%");
       svg.setAttribute("height", "100%");
+      // An edge label must be visible as a whole, not as clipped letters on
+      // multiple pages. Keep the route and remove only its off-page text.
+      // If no tile contains a semantic label, the text appendix carries it.
+      for (const group of svg.querySelectorAll('g[data-source-kind="edge"]')) {
+        const boxes = edgeBoxes.get(group.dataset.sourceId);
+        if (!boxes) continue;
+        const labels = [...group.children].filter(element => element.localName === "text");
+        for (const b of boxes) {
+          if (minX <= b.left && maxX >= b.right && minY <= b.top && maxY >= b.bottom) continue;
+          // Never remove a label from every page unless the already bound
+          // appendix actually contains its complete canonical text.
+          if (uncovered.has(b) && !plan.fallbackIds?.has("edge:" + b.id)) continue;
+          labels[b.index]?.remove();
+        }
+      }
       tile.appendChild(svg);
       host.appendChild(tile);
     }
@@ -4034,6 +4175,10 @@ function buildReadableTiles(printDocument, vector, plan) {
 
 /** Complement only incomplete semantic text; never change the live graph. */
 function buildPrintTextAppendix(printDocument, vector, representation) {
+  return buildPrintTextAppendixWithCoverage(printDocument, vector, representation, []);
+}
+
+function buildPrintTextAppendixWithCoverage(printDocument, vector, representation, uncovered) {
   if (!representation || !Array.isArray(representation.nodes)
       || !Array.isArray(representation.edges)) return null;
   const comparable = (value) => String(value ?? "").replace(/\s/gu, "");
@@ -4067,14 +4212,15 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
     }
     section.appendChild(article);
   };
-  if (!complete(representation.title, textAt(vector, "750"))
+  const split = new Set(uncovered.map(b => b.kind + ":" + b.id));
+  if (split.has("document:") || !complete(representation.title, textAt(vector, "750"))
       || !complete(representation.purpose, textAt(vector, "400"))) {
     add("document", representation.id, representation.title, representation.purpose);
   }
   for (const item of representation.groups || []) {
     const group = groups.get("group:" + item.id);
     // Both renderers emit a single direct caption; their font weights differ.
-    if (group && !complete(item.label, textAt(group))) {
+    if (group && (split.has("group:" + item.id) || !complete(item.label, textAt(group)))) {
       add("group", item.id, "Gruppe: " + item.label, "");
     }
   }
@@ -4083,7 +4229,7 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
     const group = groups.get("node:" + item.id);
     if (!group) continue;
     visibleLabels.set(item.id, item.label);
-    if (group.hasAttribute("data-text-overflow")
+    if (split.has("node:" + item.id) || group.hasAttribute("data-text-overflow")
         || !complete(item.label, textAt(group, "700"))
         || !complete(item.summary, textAt(group, "400"))) {
       add("node", item.id, item.label, item.summary);
@@ -4091,7 +4237,7 @@ function buildPrintTextAppendix(printDocument, vector, representation) {
   }
   for (const item of representation.edges) {
     const group = groups.get("edge:" + item.id);
-    if (!group || (!group.hasAttribute("data-text-overflow")
+    if (!group || (!split.has("edge:" + item.id) && !group.hasAttribute("data-text-overflow")
         && complete(item.label, textAt(group)))) continue;
     add("edge", item.id,
       (visibleLabels.get(item.from) || item.from) + " → "
@@ -4183,15 +4329,45 @@ function printNativeVectorPdf() {
   printDocument.body.appendChild(svg);
   // Bind the appendix to the successfully rendered semantic source, not a
   // pending content edit or the independent JSON Canvas document.
-  const appendix = buildPrintTextAppendix(printDocument, svg, renderedRepresentation);
+  const representation = renderedRepresentation;
+  const appendix = buildPrintTextAppendix(printDocument, svg, representation);
   if (appendix) printDocument.body.appendChild(appendix);
-  const readablePlan = planReadableTiles(svg, options);
+  const readablePlan = planReadableTiles(svg, {
+    ...options,
+    protectedBoxes: printProtectedBoxes(elements.frame.contentDocument?.querySelector("#nativeDiagram")),
+  });
   if (readablePlan?.tooDense) {
     instruction.textContent = "Die Zielschrift benötigt mehr als 16 Seiten. A3 oder eine kleinere Zielschrift wählen, oder die Gesamtübersicht drucken.";
   } else if (readablePlan) {
     const pageCount = readablePlan.rows * readablePlan.columns;
+    // Build the seam appendix now, from the exact representation that was
+    // rendered. The user may edit or reopen a different graph before pressing
+    // the detail-print button in this independent tab.
+    let continuation = readablePlan.uncovered.length
+      ? buildPrintTextAppendixWithCoverage(printDocument, svg, representation, readablePlan.uncovered)
+      : null;
+    const existing = new Set([...(appendix?.querySelectorAll("article") || [])]
+      .map(a => a.dataset.sourceKind + ":" + a.dataset.sourceId));
+    readablePlan.fallbackIds = new Set(existing);
+    if (continuation) {
+      for (const article of continuation.querySelectorAll("article")) {
+        const id = article.dataset.sourceKind + ":" + article.dataset.sourceId;
+        if (existing.has(id)) article.remove();
+        else readablePlan.fallbackIds.add(id);
+      }
+      if (!continuation.querySelector("article")) continuation = null;
+      else {
+        continuation.classList.add("print-tile-appendix");
+        continuation.querySelector("h2").textContent = "Vollständige Texte an Seitengrenzen";
+      }
+    }
     instruction.textContent = "Bei dichter Grafik: " + options.size + "-Lesefassung auf " + pageCount
-      + " Seiten oder Gesamtübersicht drucken. Das Original bleibt unverändert.";
+      + " Grafikseiten oder Gesamtübersicht drucken. Das Original bleibt unverändert."
+      + (readablePlan.uncovered.length
+        ? continuation || readablePlan.fallbackIds.size
+          ? " Nicht vollständig auf einer Grafikseite liegende Texte werden im Anhang ergänzt."
+          : " Einige Karten oder Beschriftungen liegen über Seitengrenzen; Nachbarseiten beachten."
+        : "");
     manualPrint.textContent = "Gesamtübersicht drucken / Als PDF speichern";
     const readablePrint = printDocument.createElement("button");
     readablePrint.className = "print-button";
@@ -4202,6 +4378,7 @@ function printNativeVectorPdf() {
         printDocument.body.insertBefore(
           buildReadableTiles(printDocument, svg, readablePlan), appendix,
         );
+        if (continuation) printDocument.body.appendChild(continuation);
       }
       printDocument.body.classList.add("schaubild-vector-print-tiled");
       try {
