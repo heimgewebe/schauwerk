@@ -17,7 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 from functools import partial
 from http import HTTPStatus
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPMessage
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -37,6 +37,13 @@ from schauwerk.visual.standalone_editor import (
     _normalize_public_base_path,
     build_standalone_editor,
 )
+
+
+def _http_headers(values: dict[str, str]) -> HTTPMessage:
+    headers = HTTPMessage()
+    for key, value in values.items():
+        headers[key] = value
+    return headers
 
 
 def _js_string_constant(source: str, name: str) -> str:
@@ -4483,11 +4490,11 @@ def test_trusted_proxy_native_supersede_preserves_live_bundle_on_renderer_failur
 
     handler = object.__new__(_EditorRequestHandler)
     handler.path = NATIVE_API_PATH
-    handler.headers = {
+    handler.headers = _http_headers({
         "Content-Type": "application/json",
         "Content-Length": str(len(second_payload)),
         standalone_editor.NATIVE_SUPERSEDE_HEADER: first_record.token,
-    }
+    })
     handler.rfile = io.BytesIO(second_payload)
     handler.directory = str(output)
     handler.native_serve_binding = "trusted-reverse-proxy-private-ingress"
@@ -6114,10 +6121,10 @@ def test_escaped_canvas_model_overflow_is_422_from_renderer_child(
 
     handler = object.__new__(_EditorRequestHandler)
     handler.path = NATIVE_API_PATH
-    handler.headers = {
+    handler.headers = _http_headers({
         "Content-Type": "application/json",
         "Content-Length": str(len(payload)),
-    }
+    })
     handler.rfile = io.BytesIO(payload)
     handler.directory = str(output)
     handler.native_serve_binding = "127.0.0.1-only"
@@ -6243,10 +6250,10 @@ def test_normalized_json_canvas_overflow_is_422_before_renderer_spawn(
     monkeypatch.setattr(standalone_editor, "_run_native_viewer_build", unexpected_renderer)
     handler = object.__new__(_EditorRequestHandler)
     handler.path = NATIVE_API_PATH
-    handler.headers = {
+    handler.headers = _http_headers({
         "Content-Type": "application/json",
         "Content-Length": str(len(payload)),
-    }
+    })
     handler.rfile = io.BytesIO(payload)
     handler.directory = str(output)
     handler.native_serve_binding = "127.0.0.1-only"
@@ -6293,10 +6300,10 @@ def test_undelivered_cache_hit_releases_its_consumer_acquisition(
 
     handler = object.__new__(_EditorRequestHandler)
     handler.path = NATIVE_API_PATH
-    handler.headers = {
+    handler.headers = _http_headers({
         "Content-Type": "application/json",
         "Content-Length": str(len(payload)),
-    }
+    })
     handler.directory = str(output)
     handler.native_serve_binding = "127.0.0.1-only"
     handler.public_base_path = ""
@@ -6351,7 +6358,7 @@ def test_same_digest_supersede_does_not_leak_native_consumer(
         }
         if supersede_token:
             headers[standalone_editor.NATIVE_SUPERSEDE_HEADER] = supersede_token
-        handler.headers = headers
+        handler.headers = _http_headers(headers)
         handler.rfile = io.BytesIO(payload)
         handler.directory = str(output)
         handler.native_serve_binding = "127.0.0.1-only"
