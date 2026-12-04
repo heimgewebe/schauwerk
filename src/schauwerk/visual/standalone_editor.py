@@ -51,7 +51,11 @@ from schauwerk.visual.json_fidelity import (
     assert_javascript_roundtrip_json_numbers,
     parse_json_with_unique_object_members,
 )
-from schauwerk.visual.native_diagram import AdaptivePreviewUnavailable, AdaptivePrintProfile
+from schauwerk.visual.native_diagram import (
+    ADAPTIVE_PRINT_INTENTS,
+    AdaptivePreviewUnavailable,
+    AdaptivePrintProfile,
+)
 from schauwerk.visual.native_document import (
     MAX_NATIVE_CANVAS_ID_BYTES as MAX_NATIVE_CANVAS_ID_BYTES,
 )
@@ -726,9 +730,11 @@ def _native_render_cache_digest(
     if print_profile is not None:
         if (
             normalized.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
-            or normalized.get("intent") != "knowledge_map"
+            or normalized.get("intent") not in ADAPTIVE_PRINT_INTENTS
         ):
-            raise StandaloneEditorError("Drucklayout erfordert eine semantische Wissenskarte")
+            raise StandaloneEditorError(
+                "Drucklayout erfordert einen unterstützten semantischen Diagrammtyp"
+            )
         identity = "adaptive-print-v1:" + print_profile_key(print_profile) + ":" + semantic_digest
         return _sha256(identity.encode("ascii"))
     if normalized.get("schema_version") != NATIVE_DOCUMENT_SCHEMA:

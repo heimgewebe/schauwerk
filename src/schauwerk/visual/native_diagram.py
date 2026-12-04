@@ -4498,6 +4498,7 @@ class AdaptivePrintProfile:
 @dataclass(frozen=True)
 class _AdaptiveTypography:
     body: int = CANVAS_DEFAULT_FONT_SIZE
+    show_kind: bool = False
 
     @property
     def title(self) -> int:
@@ -4512,12 +4513,20 @@ class _AdaptiveTypography:
         return self.body + 12
 
     @property
+    def kind_size(self) -> int:
+        return self.body - 3
+
+    @property
+    def kind_space(self) -> int:
+        return self.body + 4 if self.show_kind else 0
+
+    @property
     def card_title_y(self) -> int:
-        return self.title + 14
+        return self.title + 14 + self.kind_space
 
     @property
     def card_summary_y(self) -> int:
-        return self.title + 24
+        return self.title + 24 + self.kind_space
 
 
 @dataclass(frozen=True)
@@ -4574,6 +4583,10 @@ def _adaptive_card(
     # conservative browser-width estimate used by this preview.
     for conservative in (False, True):
         for width in (160, 200, 240, 280, 320, 360, 400, 440):
+            if typography.show_kind and _adaptive_text_width(
+                _KIND_LABEL[node["kind"]], size=typography.kind_size,
+            ) > width - 32:
+                continue
             try:
                 if conservative:
                     title = tuple(_adaptive_lines(
@@ -4611,9 +4624,85 @@ def _adaptive_card(
     return _AdaptiveCard(width, height, title, summary)
 
 
+ADAPTIVE_PRINT_INTENTS = frozenset({
+    "knowledge_map", "process", "sequence", "state", "timeline", "narrative",
+})
+
+
+def _adaptive_graph_ranks(model: Mapping[str, Any]) -> dict[str, int]:
+    """Rank the directed condensation graph, not an arbitrary cyclic walk.
+
+    Feedback is outside the forward process rank; state transitions retain
+    cycles. Association and self edges do not invent a precedence constraint.
+    The input is already bounded to 32 nodes / 48 edges by the caller.
+    """
+    ids = [node["id"] for node in model["nodes"]]
+    outgoing: dict[str, set[str]] = {node_id: set() for node_id in ids}
+    for edge in model["edges"]:
+        if edge["kind"] == "association" or (
+            model["intent"] == "process" and edge["kind"] == "feedback"
+        ):
+            continue
+        outgoing[edge["from"]].add(edge["to"])
+    reachable = {}
+    for node_id in ids:
+        seen = {node_id}
+        pending = [node_id]
+        while pending:
+            for target in outgoing[pending.pop()] - seen:
+                seen.add(target)
+                pending.append(target)
+        reachable[node_id] = seen
+    # Mutually reachable vertices form one component. The first declared
+    # member is merely its deterministic geometry identity.
+    component = {
+        node_id: next(other for other in ids
+                      if other in reachable[node_id] and node_id in reachable[other])
+        for node_id in ids
+    }
+    predecessors: dict[str, set[str]] = {rep: set() for rep in component.values()}
+    for source, targets in outgoing.items():
+        for target in targets:
+            if component[source] != component[target]:
+                predecessors[component[target]].add(component[source])
+    ranks: dict[str, int] = {}
+    while len(ranks) < len(predecessors):
+        ready = [rep for rep, incoming in predecessors.items()
+                 if rep not in ranks and incoming <= ranks.keys()]
+        if not ready:
+            raise AdaptivePreviewUnavailable("adaptive print: graph condensation is cyclic")
+        for rep in ready:
+            ranks[rep] = max((ranks[parent] + 1 for parent in predecessors[rep]), default=0)
+    return {node_id: ranks[component[node_id]] for node_id in ids}
+
+
 def render_adaptive_knowledge_map(
     value: Mapping[str, Any], *, time_budget_seconds: float | None = None,
     print_profile: AdaptivePrintProfile | None = None,
+) -> str:
+    """Keep the original opt-in knowledge-map preview contract."""
+    return _render_adaptive_diagram(
+        value, time_budget_seconds=time_budget_seconds, print_profile=print_profile,
+        supported_intents=frozenset({"knowledge_map"}),
+    )
+
+
+def render_adaptive_semantic_print(
+    value: Mapping[str, Any], *, print_profile: AdaptivePrintProfile,
+    time_budget_seconds: float | None = None,
+) -> str:
+    """Render a paper variant without changing its semantic source."""
+    if not isinstance(print_profile, AdaptivePrintProfile):
+        raise RepresentationError("invalid adaptive print profile")
+    return _render_adaptive_diagram(
+        value, time_budget_seconds=time_budget_seconds, print_profile=print_profile,
+        supported_intents=ADAPTIVE_PRINT_INTENTS,
+    )
+
+
+def _render_adaptive_diagram(
+    value: Mapping[str, Any], *, time_budget_seconds: float | None,
+    print_profile: AdaptivePrintProfile | None, supported_intents: frozenset[str],
 ) -> str:
     """Experimental complete SVG preview; not the default production renderer.
 
@@ -4631,14 +4720,17 @@ def render_adaptive_knowledge_map(
 
     check_budget()
     model = _normalized_input(value)
-    if model["intent"] != "knowledge_map":
-        raise AdaptivePreviewUnavailable("adaptive preview requires knowledge_map")
+    intent = model["intent"]
+    if intent not in supported_intents:
+        raise AdaptivePreviewUnavailable("adaptive preview requires knowledge_map"
+            if print_profile is None else f"adaptive print: unsupported intent {intent}")
     if len(model["nodes"]) > 32 or len(model["edges"]) > 48:
         raise AdaptivePreviewUnavailable("adaptive preview exceeds experimental budget")
     if print_profile is not None and not isinstance(print_profile, AdaptivePrintProfile):
         raise RepresentationError("invalid adaptive print profile")
     typography = _AdaptiveTypography(
-        print_profile.font_size if print_profile is not None else CANVAS_DEFAULT_FONT_SIZE
+        print_profile.font_size if print_profile is not None else CANVAS_DEFAULT_FONT_SIZE,
+        show_kind=intent != "knowledge_map",
     )
     plans = {n["id"]: _adaptive_card(n, typography=typography) for n in model["nodes"]}
     label_plans = {}
@@ -4694,7 +4786,13 @@ def render_adaptive_knowledge_map(
         bottom = max(112, purpose_baseline + (typography.edge + 4) * (len(purposes)-1) + 30)
         return titles, purposes, purpose_baseline, bottom
 
-    if not columns and len(by_group[None]) >= 4:
+    graph_ranks = {}
+    if intent != "knowledge_map":
+        if by_group[None]:
+            columns.append((None, "", by_group[None]))
+        if intent in {"process", "state"}:
+            graph_ranks = _adaptive_graph_ranks(model)
+    elif not columns and len(by_group[None]) >= 4:
         # Internal balanced columns are geometry, not semantic groups.
         members = list(by_group[None])
         count = min(5, math.ceil(math.sqrt(len(members))))
@@ -4745,7 +4843,8 @@ def render_adaptive_knowledge_map(
         columns = split_columns(count)
     elif by_group[None]:
         columns.insert(len(columns) // 2, (None, "", by_group[None]))
-    columns = _knowledge_map_ordered_columns(columns, model["edges"])
+    if intent == "knowledge_map":
+        columns = _knowledge_map_ordered_columns(columns, model["edges"])
     def build_geometry(columns_per_row: int):
         # Groups remain atomic semantic regions. Only the arrangement of
         # whole columns changes, and only for an explicitly requested print
@@ -4801,6 +4900,221 @@ def render_adaptive_knowledge_map(
         return (
             nodes, groups, group_headers, width, height,
             title_lines, purpose_lines, purpose_y, header_bottom,
+        )
+
+    def build_global_rank_geometry(mode: str, compact: bool):
+        # One shared axis for every rank, including across group boundaries.
+        # Groups occupy perpendicular lanes. Disjoint rank intervals may
+        # share a lane; intersecting intervals never overlap.
+        horizontal = mode == "rank-horizontal"
+        inner_gap = max(112, max((w + 56 for w, _, _ in label_plans.values()), default=0))
+        inner_row_gap = max(96, max((h + 56 for _, h, _ in label_plans.values()), default=0))
+        cross_gap, axis_gap = (
+            (inner_row_gap, inner_gap) if horizontal else (inner_gap, inner_row_gap)
+        )
+        blocks = []
+        slots = defaultdict(int)
+        starts = defaultdict(int)
+        for gid, caption, members in columns:
+            check_budget()
+            layers = defaultdict(list)
+            for member in members:
+                layers[graph_ranks[member["id"]]].append(member)
+            first, last = (min(layers), max(layers)) if layers else (0, 0)
+            cross_size = 160
+            for rank, strip in layers.items():
+                cards = [plans[member["id"]] for member in strip]
+                axis = [card.width if horizontal else card.height for card in cards]
+                cross = [card.height if horizontal else card.width for card in cards]
+                slots[rank] = max(slots[rank], max(axis))
+                cross_size = max(cross_size, sum(cross) + cross_gap * (len(cards) - 1))
+            slots[first] = max(slots[first], 160 if horizontal else 64)
+            # Caption width is bounded by the actual group rectangle. In
+            # horizontal mode a group may occupy just a single rank slot.
+            caption_width = slots[first] if horizontal else cross_size
+            lines = _adaptive_lines(caption, size=typography.body, available=caption_width)
+            hh = (
+                typography.body + 28 + (typography.body + 3) * max(0, len(lines) - 1)
+                if gid is not None else 0
+            )
+            if not horizontal:
+                starts[first] = max(starts[first], hh + 12)
+            blocks.append((gid, caption, layers, first, last, cross_size, lines, hh))
+
+        lane_ends = []
+        lane_sizes = []
+        assignments = {}
+        for index in sorted(range(len(blocks)), key=lambda i: (blocks[i][3], i)):
+            _, _, _, first, last, cross_size, _, hh = blocks[index]
+            lane = next(
+                (i for i, end in enumerate(lane_ends) if compact and end < first),
+                len(lane_ends),
+            )
+            extent = cross_size + 36 + (hh + 12 if horizontal else 0)
+            if lane == len(lane_ends):
+                lane_ends.append(last)
+                lane_sizes.append(extent)
+            else:
+                lane_ends[lane] = last
+                lane_sizes[lane] = max(lane_sizes[lane], extent)
+            assignments[index] = lane
+
+        rank_offsets = {}
+        cursor = 0
+        for rank in sorted(slots):
+            cursor += starts[rank]
+            rank_offsets[rank] = cursor
+            cursor += slots[rank] + axis_gap
+        axis_extent = cursor - axis_gap
+        lane_offsets = []
+        cursor = 0
+        for size in lane_sizes:
+            lane_offsets.append(cursor)
+            cursor += size + cross_gap
+        cross_extent = cursor - cross_gap
+        width = max(600, 96 + (axis_extent if horizontal else cross_extent))
+        titles, purposes, purpose_y, header_bottom = header_geometry(width)
+        x0 = (width - (axis_extent if horizontal else cross_extent)) // 2
+        y0 = header_bottom + 48
+        nodes, groups, group_headers = [], [], {}
+        for index, block in enumerate(blocks):
+            gid, caption, layers, first, last, cross_size, lines, hh = block
+            lane = assignments[index]
+            cross_start = lane_offsets[lane]
+            axis_start = rank_offsets[first]
+            axis_end = rank_offsets[last] + slots[last]
+            if horizontal:
+                gx, gy = x0 + axis_start - 18, y0 + cross_start
+                gw, gh = axis_end - axis_start + 36, lane_sizes[lane]
+            else:
+                gx, gy = x0 + cross_start, y0 + axis_start - hh - 12
+                gw, gh = lane_sizes[lane], axis_end - axis_start + hh + 40
+            if gid is not None:
+                groups.append((gid, caption, gx, gy, gw, gh))
+                group_headers[gid] = (lines, hh)
+            for rank, strip in layers.items():
+                cards = [plans[member["id"]] for member in strip]
+                strip_cross = sum(
+                    card.height if horizontal else card.width for card in cards
+                ) + cross_gap * (len(cards) - 1)
+                cross = cross_start + 18 + (cross_size - strip_cross) // 2
+                for member, card in zip(strip, cards):
+                    axis = rank_offsets[rank] + (
+                        slots[rank] - (card.width if horizontal else card.height)
+                    ) // 2
+                    nodes.append({
+                        "id": member["id"], "type": "text",
+                        "x": x0 + (axis if horizontal else cross),
+                        "y": y0 + (cross + hh + 12 if horizontal else axis),
+                        "width": card.width, "height": card.height,
+                    })
+                    cross += (card.height if horizontal else card.width) + cross_gap
+        height = y0 + (cross_extent if horizontal else axis_extent) + 60
+        return (
+            nodes, groups, group_headers, width, height,
+            titles, purposes, purpose_y, header_bottom,
+        )
+
+    def build_semantic_geometry(groups_per_row: int, mode: str):
+        # Ordered forms retain the declared reading order. Processes and
+        # states retain graph layers (including parallel branches / SCCs).
+        # Only geometry is rearranged, never semantic groups or edges.
+        blocks = []
+        inner_gap = max(112, max((w + 56 for w, _, _ in label_plans.values()), default=0))
+        inner_row_gap = max(96, max((h + 56 for _, h, _ in label_plans.values()), default=0))
+        block_columns = columns
+        if mode == "rank-block-wrap":
+            block_columns = sorted(
+                columns, key=lambda group: min(graph_ranks[n["id"]] for n in group[2])
+            )
+        for gid, caption, members in block_columns:
+            check_budget()
+            if mode.startswith("rank-"):
+                layers = defaultdict(list)
+                for member in members:
+                    layers[graph_ranks[member["id"]]].append(member)
+                strips = [layers[rank] for rank in sorted(layers)]
+                if mode.startswith("rank-wrap-"):
+                    count = int(mode.rsplit("-", 1)[1])
+                    # Row-major rank order: never reorder a transition.
+                    ranked = [member for strip in strips for member in strip]
+                    strips = [ranked[i:i + count] for i in range(0, len(ranked), count)]
+            else:
+                count = int(mode.split("-")[1])
+                strips = [members[i:i + count] for i in range(0, len(members), count)]
+
+            # Horizontal rank strips stack parallel cards vertically; the
+            # text and card shapes themselves are never rotated.
+            horizontal = mode in ("rank-horizontal", "rank-block-wrap")
+            strip_sizes = []
+            for strip in strips:
+                cards = [plans[member["id"]] for member in strip]
+                strip_sizes.append((
+                    max(card.width for card in cards) if horizontal else
+                    sum(card.width for card in cards) + inner_gap * (len(cards) - 1),
+                    sum(card.height for card in cards) + inner_row_gap * (len(cards) - 1)
+                    if horizontal else max(card.height for card in cards),
+                ))
+            content_width = (sum(w for w, _ in strip_sizes)
+                             + inner_gap * max(0, len(strips) - 1)
+                             if horizontal else max((w for w, _ in strip_sizes), default=160))
+            content_height = (max((h for _, h in strip_sizes), default=0)
+                              if horizontal else sum(h for _, h in strip_sizes)
+                              + inner_row_gap * max(0, len(strips) - 1))
+            block_width = max(196, content_width + 36)
+            caption_lines = _adaptive_lines(
+                caption, size=typography.body, available=block_width - 36,
+            )
+            header_height = (
+                typography.body + 28 + (typography.body + 3) * max(0, len(caption_lines) - 1)
+                if gid is not None else 0
+            )
+            placed = []
+            strip_x, strip_y = (block_width - content_width) // 2, header_height + 12
+            for strip, (sw, sh) in zip(strips, strip_sizes):
+                x = strip_x if horizontal else (block_width - sw) // 2
+                y = strip_y + ((content_height - sh) // 2 if horizontal else 0)
+                for member in strip:
+                    card = plans[member["id"]]
+                    placed.append({
+                        "id": member["id"], "type": "text",
+                        "x": x + ((sw - card.width) // 2 if horizontal else 0),
+                        "y": y + (0 if horizontal else (sh - card.height) // 2),
+                        "width": card.width, "height": card.height,
+                    })
+                    if horizontal:
+                        y += card.height + inner_row_gap
+                    else:
+                        x += card.width + inner_gap
+                if horizontal:
+                    strip_x += sw + inner_gap
+                else:
+                    strip_y += sh + inner_row_gap
+            blocks.append((gid, caption, block_width,
+                           header_height + 12 + content_height + 28,
+                           caption_lines, header_height, placed))
+
+        rows = [blocks[i:i + groups_per_row] for i in range(0, len(blocks), groups_per_row)]
+        row_widths = [sum(block[2] for block in row) + inner_gap * (len(row) - 1)
+                      for row in rows]
+        width = max(600, 96 + max(row_widths))
+        titles, purposes, purpose_y, header_bottom = header_geometry(width)
+        y = header_bottom + 20
+        nodes, groups, group_headers = [], [], {}
+        for row, row_width in zip(rows, row_widths):
+            x = (width - row_width) // 2
+            for gid, caption, bw, bh, caption_lines, hh, placed in row:
+                if gid is not None:
+                    groups.append((gid, caption, x, y, bw, bh))
+                    group_headers[gid] = (caption_lines, hh)
+                nodes.extend({**node, "x": x + node["x"], "y": y + node["y"]}
+                             for node in placed)
+                x += bw + inner_gap
+            y += max(block[3] for block in row) + inner_row_gap
+        height = y - inner_row_gap + 32
+        return (
+            nodes, groups, group_headers, width, height,
+            titles, purposes, purpose_y, header_bottom,
         )
 
     def certify(geometry):
@@ -4947,7 +5261,93 @@ def render_adaptive_knowledge_map(
             )
         return lookup, routes, port_lane, box, length / max(1.0, direct)
 
-    if print_profile is None or not model["groups"] or len(columns) < 2:
+    strategy_attributes = ""
+    if intent != "knowledge_map":
+        # Search small paper-specific combinations; retain complete routes,
+        # prefer larger physical text and penalize excessive detours.
+        group_counts = sorted({1, min(2, len(columns)), min(3, len(columns)), len(columns)})
+        modes = (("rank-vertical", "rank-horizontal") if graph_ranks else
+                 tuple(f"ordered-{count}" for count in (1, 2, 3, 4, 6)))
+        block_wrap = False
+        if graph_ranks:
+            if len(columns) > 1:
+                # Folding whole groups is only valid when their rank
+                # intervals are disjoint. Shared ranks (including SCCs)
+                # must instead stay on the common linear rank axis.
+                intervals = sorted(
+                    (min(graph_ranks[n["id"]] for n in members),
+                     max(graph_ranks[n["id"]] for n in members))
+                    for _, _, members in columns if members
+                )
+                block_wrap = (
+                    len(columns) >= 3 and len(intervals) == len(columns)
+                    and all(a[1] < b[0] for a, b in zip(intervals, intervals[1:]))
+                )
+                group_counts = sorted({1, len(columns), min(2, len(columns)),
+                                       min(3, len(columns))}) if block_wrap else [1, len(columns)]
+                if block_wrap:
+                    modes += ("rank-block-wrap",)
+            else:
+                # Keep small branched graphs on a common axis. Fold long
+                # chains or large parallel/state layers into reading rows.
+                rank_counts = defaultdict(int)
+                for rank in graph_ranks.values():
+                    rank_counts[rank] += 1
+                if len(rank_counts) > 6 or max(rank_counts.values()) > 4:
+                    modes += tuple(f"rank-wrap-{count}" for count in (2, 3, 4, 6))
+        candidates = []
+        seen_geometries = set()
+        last_failure = None
+        for count in group_counts:
+            for mode in modes:
+                check_budget()
+                linear_grouped = graph_ranks and len(columns) > 1 and mode != "rank-block-wrap"
+                if linear_grouped and count not in (1, len(columns)):
+                    continue
+                try:
+                    candidate = (
+                        build_global_rank_geometry(mode, compact=count == 1)
+                        if linear_grouped
+                        else build_semantic_geometry(count, mode)
+                    )
+                except AdaptivePreviewUnavailable as exc:
+                    last_failure = exc
+                    continue
+                signature = (
+                    tuple((n["id"], n["x"], n["y"]) for n in candidate[0]),
+                    tuple(candidate[1]), candidate[3], candidate[4],
+                )
+                if signature in seen_geometries:
+                    continue
+                seen_geometries.add(signature)
+                scale = print_profile.fit_scale(candidate[3], candidate[4])
+                candidates.append((-scale, count, mode, candidate))
+        candidates.sort(key=lambda item: item[:3])
+        best = None
+        for index, (negative_scale, count, mode, candidate) in enumerate(candidates):
+            if index >= 3 and best is not None:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            try:
+                result = certify(candidate)
+            except AdaptivePreviewUnavailable as exc:
+                last_failure = exc
+                continue
+            detour = result[4]
+            score = -negative_scale / max(1.0, detour / 1.4)
+            rank = (-score, negative_scale, detour, count, mode)
+            if best is None or rank < best[0]:
+                best = (rank, candidate, result)
+        if best is None:
+            raise AdaptivePreviewUnavailable(
+                f"adaptive print: no certified {intent} paper layout"
+            ) from last_failure
+        rank, geometry, certified = best
+        strategy_attributes = (
+            f'data-print-strategy="{rank[4]}" data-print-groups-per-row="{rank[3]}" '
+        )
+    elif print_profile is None or not model["groups"] or len(columns) < 2:
         # Keep the no-profile path (including all historic golden geometry)
         # and the existing ungrouped print grid unchanged.
         geometry = build_geometry(len(columns))
@@ -5016,8 +5416,8 @@ def render_adaptive_knowledge_map(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="{width}" height="{height}" role="img" aria-labelledby="native-diagram-title" '
         f'data-renderer="schauwerk-native-diagram-v1" data-layout="adaptive-preview" '
-        f'data-visual-grammar="{_xml_escape(GRAMMAR_SCHEMA_VERSION)}" data-intent="knowledge_map" '
-        f'data-adaptive-header-bottom="{header_bottom}" {profile_attributes}'
+        f'data-visual-grammar="{_xml_escape(GRAMMAR_SCHEMA_VERSION)}" data-intent="{intent}" '
+        f'data-adaptive-header-bottom="{header_bottom}" {profile_attributes}{strategy_attributes}'
         f'data-input-digest="{_xml_escape(str(model["input_digest"]))}">',
         f'<title id="native-diagram-title">{_xml_escape(model["title"])}</title>',
         f'<desc>{_xml_escape(model["purpose"])}</desc>',
@@ -5094,9 +5494,10 @@ def render_adaptive_knowledge_map(
         bx, by, bw, bh = box(lookup[nid])
         card = plans[nid]
         fill, stroke, radius = _NODE_STYLE[kind]
+        rank_attr = f' data-print-rank="{graph_ranks[nid]}"' if graph_ranks else ""
         lines.extend((
             f'<g id="native-node-{_xml_escape(nid)}" data-source-kind="node" '
-            f'data-source-id="{_xml_escape(nid)}" data-kind="{kind}">',
+            f'data-source-id="{_xml_escape(nid)}" data-kind="{kind}"{rank_attr}>',
             f'<title>{_xml_escape(node["label"])}</title>',
             f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" '
             f'rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>',
@@ -5110,6 +5511,11 @@ def render_adaptive_knowledge_map(
             y=by+typography.card_summary_y+(typography.title+3)*len(card.title),
             size=typography.body, line_height=typography.body+3, weight=400, color="#52606d",
         ))
+        if typography.show_kind:
+            lines.extend(_svg_text_lines(
+                [_KIND_LABEL[kind]], x=bx+16, y=by+typography.body+4,
+                size=typography.kind_size, line_height=typography.body, weight=600, color=stroke,
+            ))
         lines.append("</g>")
     return "\n".join(lines + ["</svg>"]) + "\n"
 

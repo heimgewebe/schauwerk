@@ -37,6 +37,7 @@ from .native_diagram import (
     AdaptivePreviewUnavailable,
     AdaptivePrintProfile,
     render_adaptive_knowledge_map,
+    render_adaptive_semantic_print,
     render_native_diagram,
     render_native_editing_document,
 )
@@ -404,7 +405,7 @@ def build_native_viewer(
             raise NativeViewerError("adaptive preview requires a knowledge-map representation")
         if print_profile is not None:
             raise AdaptivePreviewUnavailable(
-                "print profile requires a knowledge-map representation"
+                "print profile requires a supported semantic representation"
             )
         try:
             canvas = editing_document_to_json_canvas(source)
@@ -421,7 +422,7 @@ def build_native_viewer(
         if print_profile is not None:
             # An explicitly requested layout must not silently return the
             # standard renderer with different font and paper geometry.
-            svg = render_adaptive_knowledge_map(
+            svg = render_adaptive_semantic_print(
                 model, time_budget_seconds=adaptive_time_budget_seconds,
                 print_profile=print_profile,
             )
