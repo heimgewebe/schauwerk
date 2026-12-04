@@ -4746,160 +4746,264 @@ def render_adaptive_knowledge_map(
     elif by_group[None]:
         columns.insert(len(columns) // 2, (None, "", by_group[None]))
     columns = _knowledge_map_ordered_columns(columns, model["edges"])
-    nodes: list[dict[str, Any]] = []
-    groups = []
-    x = 48
-    column_widths = [column_width(members) for _, _, members in columns]
-    width = max(600, 96 + sum(column_widths) + gap * (len(columns) - 1))
-    title_lines, purpose_lines, purpose_y, header_bottom = header_geometry(width)
-    group_top = header_bottom + 28
-    group_headers = {}
-    for (group_id, label, members), col_width in zip(columns, column_widths):
-        caption_lines = _adaptive_lines(label, size=typography.body, available=col_width-36)
-        header_height = typography.body + 28 + (typography.body + 3) * max(0, len(caption_lines)-1)
-        if group_id is not None:
-            group_headers[group_id] = (caption_lines, header_height)
-        y = group_top + header_height + 12
-        for n in members:
-            card = plans[n["id"]]
-            nodes.append({
-                "id": n["id"], "type": "text",
-                "x": x + (col_width - card.width) // 2, "y": y,
-                "width": card.width, "height": card.height,
+    def build_geometry(columns_per_row: int):
+        # Groups remain atomic semantic regions. Only the arrangement of
+        # whole columns changes, and only for an explicitly requested print
+        # profile. A one-row candidate preserves the existing geometry.
+        rows = [
+            columns[i:i + columns_per_row]
+            for i in range(0, len(columns), columns_per_row)
+        ]
+        row_widths = [
+            sum(column_width(members) for _, _, members in row)
+            + gap * (len(row) - 1)
+            for row in rows
+        ]
+        width = max(600, 96 + max(row_widths))
+        title_lines, purpose_lines, purpose_y, header_bottom = header_geometry(width)
+        group_top = header_bottom + 28
+        nodes: list[dict[str, Any]] = []
+        groups = []
+        group_headers = {}
+        for row, row_width in zip(rows, row_widths):
+            x = 48 if len(rows) == 1 else (width - row_width) // 2
+            row_bottom = group_top
+            for group_id, label, members in row:
+                col_width = column_width(members)
+                caption_lines = _adaptive_lines(
+                    label, size=typography.body, available=col_width - 36,
+                )
+                header_height = typography.body + 28 + (
+                    typography.body + 3
+                ) * max(0, len(caption_lines) - 1)
+                if group_id is not None:
+                    group_headers[group_id] = (caption_lines, header_height)
+                y = group_top + header_height + 12
+                for n in members:
+                    card = plans[n["id"]]
+                    nodes.append({
+                        "id": n["id"], "type": "text",
+                        "x": x + (col_width - card.width) // 2, "y": y,
+                        "width": card.width, "height": card.height,
+                    })
+                    row_bottom = max(row_bottom, y + card.height)
+                    y += card.height + row_gap
+                if group_id is not None:
+                    group_height = max(header_height + 28, y - row_gap - group_top + 28)
+                    groups.append((group_id, label, x, group_top, col_width, group_height))
+                    row_bottom = max(row_bottom, group_top + group_height)
+                x += col_width + gap
+            group_top = row_bottom + row_gap
+        height = max(
+            [n["y"] + n["height"] for n in nodes]
+            + [gy + gh - 28 for _, _, _, gy, _, gh in groups]
+        ) + 48
+        return (
+            nodes, groups, group_headers, width, height,
+            title_lines, purpose_lines, purpose_y, header_bottom,
+        )
+
+    def certify(geometry):
+        (
+            nodes, groups, group_headers, width, height,
+            _titles, _purposes, _purpose_y, header_bottom,
+        ) = geometry
+        lookup = {n["id"]: n for n in nodes}
+        obstacles = nodes + [
+            {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
+             "width": gw, "height": group_headers[gid][1]}
+            for i, (gid, _, gx, gy, gw, _) in enumerate(groups)
+        ]
+        if header_bottom > 112:
+            obstacles.append({
+                "id": "header:root", "type": "text", "x": 0, "y": 0,
+                "width": width, "height": header_bottom,
             })
-            y += card.height + row_gap
-        if group_id is not None:
-            groups.append((
-                group_id, label, x, group_top, col_width,
-                max(header_height+28, y-row_gap-group_top+28),
-            ))
-        x += col_width + gap
-    height = max(
-        [n["y"] + n["height"] for n in nodes]
-        + [gy + gh - 28 for _, _, _, gy, _, gh in groups]
-    ) + 48
-    lookup = {n["id"]: n for n in nodes}
-    obstacles = nodes + [
-        {"id": f"header:{i}", "type": "text", "x": gx, "y": gy,
-         "width": gw, "height": group_headers[gid][1]}
-        for i, (gid, _, gx, gy, gw, _) in enumerate(groups)
-    ]
-    if header_bottom > 112:
-        obstacles.append({
-            "id": "header:root", "type": "text", "x": 0, "y": 0,
-            "width": width, "height": header_bottom,
-        })
 
-    def box(node):
-        return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
+        def box(node):
+            return tuple(float(node[k]) for k in ("x", "y", "width", "height"))
 
-    def center(node):
-        bx, by, bw, bh = box(node)
-        return bx + bw / 2, by + bh / 2
+        def center(node):
+            bx, by, bw, bh = box(node)
+            return bx + bw / 2, by + bh / 2
 
-    def overlaps(a, b, margin=26):
-        return (a[0] < b[0]+b[2]+margin and b[0] < a[0]+a[2]+margin
-                and a[1] < b[1]+b[3]+margin and b[1] < a[1]+a[3]+margin)
+        def overlaps(a, b, margin=26):
+            return (a[0] < b[0]+b[2]+margin and b[0] < a[0]+a[2]+margin
+                    and a[1] < b[1]+b[3]+margin and b[1] < a[1]+a[3]+margin)
 
-    routes: dict[str, tuple[Any, Any, tuple[float, ...], tuple[str, ...]]] = {}
-    prior: list[dict[str, Any]] = []
-    ordered = sorted(model["edges"], key=lambda e: (
-        -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
-    ))
-    incident: dict[str, list[str]] = defaultdict(list)
-    for edge in ordered:
-        for node_id in {edge["from"], edge["to"]}:
-            incident[node_id].append(edge["id"])
+        routes: dict[str, tuple[Any, Any, tuple[float, ...], tuple[str, ...]]] = {}
+        prior: list[dict[str, Any]] = []
+        ordered = sorted(model["edges"], key=lambda e: (
+            -math.dist(center(lookup[e["from"]]), center(lookup[e["to"]])), e["id"],
+        ))
+        incident: dict[str, list[str]] = defaultdict(list)
+        for edge in ordered:
+            for node_id in {edge["from"], edge["to"]}:
+                incident[node_id].append(edge["id"])
 
-    def port_lane(node_id: str, edge_id: str) -> tuple[float, float]:
-        siblings = incident[node_id]
-        maximum = (len(siblings) - 1) * 6.0
-        return siblings.index(edge_id) * 12.0 - maximum, maximum
+        def port_lane(node_id: str, edge_id: str) -> tuple[float, float]:
+            siblings = incident[node_id]
+            maximum = (len(siblings) - 1) * 6.0
+            return siblings.index(edge_id) * 12.0 - maximum, maximum
 
-    for edge in ordered:
-        check_budget()
-        sid, tid, eid = edge["from"], edge["to"], edge["id"]
-        source, target = lookup[sid], lookup[tid]
-        sc, tc = center(source), center(target)
-        label_width, label_height, label_lines = label_plans[eid]
-        mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
-        xs = {mid[0], sc[0], tc[0]}
-        ys = {mid[1], sc[1], tc[1]}
-        for obstacle in obstacles:
-            bx, by, bw, bh = box(obstacle)
-            xs.update((bx-label_width/2-26, bx+bw+label_width/2+26))
-            ys.update((by-label_height/2-26, by+bh+label_height/2+26))
-        candidates = []
-        for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
+        for edge in ordered:
             check_budget()
-            for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
-                rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
-                if (rect[0] < 16 or rect[1] < header_bottom or rect[0]+label_width > width-16
-                        or rect[1]+label_height > height-16):
-                    continue
-                cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
-                cost += .4 * math.dist((cx,cy), mid)
-                candidates.append((cost, cx, cy, rect))
-        # Sort cheap geometric candidates first. Only certify the prefix
-        # actually considered for routing; the ordering and 32-valid-candidate
-        # limit are unchanged from the exhaustive collision-first search.
-        obstacle_boxes = tuple(box(n) for n in obstacles)
-        prior_paths = tuple(r.path for r1, r2, _, _ in routes.values() for r in (r1, r2))
-        valid_candidates = 0
-        for _, cx, cy, rect in sorted(candidates):
-            check_budget()
-            if any(overlaps(rect, b) for b in obstacle_boxes):
-                continue
-            if any(_process_svg_path_hits_box(path, rect, padding=8) for path in prior_paths):
-                continue
-            valid_candidates += 1
-            if valid_candidates > 32:
-                break
-            label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
-                     "width": label_width, "height": label_height}
-            sides = sorted(
-                (("left","right"), ("right","left"), ("top","bottom"), ("bottom","top")),
-                key=lambda pair: math.dist(sc, (
-                    cx + {"left":-label_width/2,"right":label_width/2}.get(pair[0],0),
-                    cy + {"top":-label_height/2,"bottom":label_height/2}.get(pair[0],0),
-                )),
-            )
-            for entry, exit_side in sides:
+            sid, tid, eid = edge["from"], edge["to"], edge["id"]
+            source, target = lookup[sid], lookup[tid]
+            sc, tc = center(source), center(target)
+            label_width, label_height, label_lines = label_plans[eid]
+            mid = ((sc[0]+tc[0])/2, (sc[1]+tc[1])/2)
+            xs = {mid[0], sc[0], tc[0]}
+            ys = {mid[1], sc[1], tc[1]}
+            for obstacle in obstacles:
+                bx, by, bw, bh = box(obstacle)
+                xs.update((bx-label_width/2-26, bx+bw+label_width/2+26))
+                ys.update((by-label_height/2-26, by+bh+label_height/2+26))
+            candidates = []
+            for cx in sorted(xs, key=lambda a: (abs(a-mid[0]), a))[:64]:
                 check_budget()
-                first = _canvas_smart_route_edge(
-                    source, label, obstacles+[label], to_side=entry,
-                    lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
-                    _reserve_visual_rails=False,
-                    prior_routes=prior[-12:], max_blockers=96,
+                for cy in sorted(ys, key=lambda a: (abs(a-mid[1]), a))[:64]:
+                    rect = (cx-label_width/2, cy-label_height/2, label_width, label_height)
+                    if (rect[0] < 16 or rect[1] < header_bottom or rect[0]+label_width > width-16
+                            or rect[1]+label_height > height-16):
+                        continue
+                    cost = math.dist(sc,(cx,cy)) + math.dist((cx,cy),tc)
+                    cost += .4 * math.dist((cx,cy), mid)
+                    candidates.append((cost, cx, cy, rect))
+            # Sort cheap geometric candidates first. Only certify the prefix
+            # actually considered for routing; the ordering and 32-valid-candidate
+            # limit are unchanged from the exhaustive collision-first search.
+            obstacle_boxes = tuple(box(n) for n in obstacles)
+            prior_paths = tuple(r.path for r1, r2, _, _ in routes.values() for r in (r1, r2))
+            valid_candidates = 0
+            for _, cx, cy, rect in sorted(candidates):
+                check_budget()
+                if any(overlaps(rect, b) for b in obstacle_boxes):
+                    continue
+                if any(_process_svg_path_hits_box(path, rect, padding=8) for path in prior_paths):
+                    continue
+                valid_candidates += 1
+                if valid_candidates > 32:
+                    break
+                label = {"id": f"label:{eid}", "type": "text", "x": rect[0], "y": rect[1],
+                         "width": label_width, "height": label_height}
+                sides = sorted(
+                    (("left","right"), ("right","left"), ("top","bottom"), ("bottom","top")),
+                    key=lambda pair: math.dist(sc, (
+                        cx + {"left":-label_width/2,"right":label_width/2}.get(pair[0],0),
+                        cy + {"top":-label_height/2,"bottom":label_height/2}.get(pair[0],0),
+                    )),
                 )
-                if first is None:
-                    continue
-                first_trace = {"from": sid, "to": label["id"], "points": first.points}
-                second = _canvas_smart_route_edge(
-                    label, target, obstacles+[label], from_side=exit_side,
-                    lane=port_lane(tid, eid)[0], max_lane=port_lane(tid, eid)[1],
-                    _reserve_visual_rails=False,
-                    prior_routes=prior[-12:]+[first_trace], max_blockers=96,
+                for entry, exit_side in sides:
+                    check_budget()
+                    first = _canvas_smart_route_edge(
+                        source, label, obstacles+[label], to_side=entry,
+                        lane=port_lane(sid, eid)[0], max_lane=port_lane(sid, eid)[1],
+                        _reserve_visual_rails=False,
+                        prior_routes=prior[-12:], max_blockers=96,
+                    )
+                    if first is None:
+                        continue
+                    first_trace = {"from": sid, "to": label["id"], "points": first.points}
+                    second = _canvas_smart_route_edge(
+                        label, target, obstacles+[label], from_side=exit_side,
+                        lane=port_lane(tid, eid)[0], max_lane=port_lane(tid, eid)[1],
+                        _reserve_visual_rails=False,
+                        prior_routes=prior[-12:]+[first_trace], max_blockers=96,
+                    )
+                    if second is None:
+                        continue
+                    if any(px < 0 or py < header_bottom or px > width or py > height
+                           for px, py in (*first.points, *second.points)):
+                        continue
+                    routes[eid] = (first, second, rect, label_lines)
+                    obstacles.append(label)
+                    prior.extend((first_trace, {
+                        "from": label["id"], "to": tid, "points": second.points,
+                    }))
+                    break
+                if eid in routes:
+                    break
+            if eid not in routes:
+                raise AdaptivePreviewUnavailable(
+                    f"adaptive preview: no certified relation plan for {eid}"
                 )
-                if second is None:
-                    continue
-                if any(px < 0 or py < header_bottom or px > width or py > height
-                       for px, py in (*first.points, *second.points)):
-                    continue
-                routes[eid] = (first, second, rect, label_lines)
-                obstacles.append(label)
-                prior.extend((first_trace, {
-                    "from": label["id"], "to": tid, "points": second.points,
-                }))
-                break
-            if eid in routes:
-                break
-        if eid not in routes:
-            raise AdaptivePreviewUnavailable(
-                f"adaptive preview: no certified relation plan for {eid}"
-            )
 
-    check_budget()
+        check_budget()
+
+        # Use the actual certified routes, not just the aspect ratio. The
+        # detour ratio compares path lengths with straight-line distances
+        # (or a card-size floor for self-relations).
+        length = 0.0
+        direct = 0.0
+        for edge in ordered:
+            first, second, _, _ = routes[edge["id"]]
+            points = (*first.points, *second.points)
+            length += sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+            source, target = lookup[edge["from"]], lookup[edge["to"]]
+            direct += max(
+                math.dist(center(source), center(target)),
+                min(source["width"], source["height"]),
+            )
+        return lookup, routes, port_lane, box, length / max(1.0, direct)
+
+    if print_profile is None or not model["groups"] or len(columns) < 2:
+        # Keep the no-profile path (including all historic golden geometry)
+        # and the existing ungrouped print grid unchanged.
+        geometry = build_geometry(len(columns))
+        certified = certify(geometry)
+    else:
+        # Generate inexpensive candidate geometries first, then certify a
+        # small deterministic shortlist under the same shared time budget.
+        # Always include the previous single-row arrangement for comparison.
+        counts = sorted({*range(1, min(5, len(columns)) + 1), len(columns)})
+        candidates = []
+        last_failure = None
+        for count in counts:
+            check_budget()
+            try:
+                candidate = build_geometry(count)
+            except AdaptivePreviewUnavailable as exc:
+                last_failure = exc
+                continue
+            scale = print_profile.fit_scale(candidate[3], candidate[4])
+            candidates.append((-scale, count, candidate))
+        candidates.sort(key=lambda item: item[:2])
+        shortlist = candidates[:2]
+        baseline = next((item for item in candidates if item[1] == len(columns)), None)
+        if baseline is not None and baseline not in shortlist:
+            shortlist.append(baseline)
+        remaining = [item for item in candidates if item not in shortlist]
+        best = None
+        for index, (negative_scale, count, candidate) in enumerate(shortlist + remaining):
+            if index >= len(shortlist) and best is not None:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            try:
+                result = certify(candidate)
+            except AdaptivePreviewUnavailable as exc:
+                last_failure = exc
+                continue
+            # A larger physical font is valuable only with reasonable
+            # routing. Penalize excessive detours; complete label-safe
+            # certification is a hard prerequisite, never a score tradeoff.
+            detour = result[4]
+            score = -negative_scale / max(1.0, detour / 1.4)
+            rank = (-score, negative_scale, detour, count)
+            if best is None or rank < best[0]:
+                best = (rank, candidate, result)
+        if best is None:
+            raise AdaptivePreviewUnavailable(
+                "adaptive print: no certified grouped paper layout"
+            ) from last_failure
+        _, geometry, certified = best
+
+    (
+        nodes, groups, group_headers, width, height,
+        title_lines, purpose_lines, purpose_y, header_bottom,
+    ) = geometry
+    lookup, routes, port_lane, box, _detour = certified
     profile_attributes = (
         f'data-print-paper="{print_profile.paper_size}" '
         f'data-print-orientation="{print_profile.orientation}" '

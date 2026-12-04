@@ -124,6 +124,41 @@ def test_print_font_size_reflows_complete_visible_text(grouped):
     assert json.dumps(model, sort_keys=True) == source
 
 
+def test_grouped_print_profile_improves_physical_font_with_complete_routes():
+    model = _model(grouped=True)
+    portrait = AdaptivePrintProfile(16, "A4", "portrait", 5)
+    landscape = AdaptivePrintProfile(16, "A4", "landscape", 5)
+    tall = ET.fromstring(render_adaptive_knowledge_map(model, print_profile=portrait))
+    wide = ET.fromstring(render_adaptive_knowledge_map(model, print_profile=landscape))
+    # Compare actual certified layouts at identical intrinsic size.
+    assert portrait.fit_scale(*_dimensions(tall)) > portrait.fit_scale(*_dimensions(wide))
+    assert landscape.fit_scale(*_dimensions(wide)) >= landscape.fit_scale(*_dimensions(tall))
+    assert tall.get("data-input-digest") == wide.get("data-input-digest")
+    items = _source_items(tall)
+    assert set(items) == set(_source_items(wide))
+    assert set(items) == {
+        item["id"] for kind in ("groups", "nodes", "edges") for item in model[kind]
+    }
+
+    def bounds(item):
+        rect = item.find(SVG + "rect")
+        return tuple(float(rect.get(k)) for k in ("x", "y", "width", "height"))
+
+    group_boxes = {g["id"]: bounds(items[g["id"]]) for g in model["groups"]}
+    assert len({box[1] for box in group_boxes.values()}) > 1
+    for node in model["nodes"]:
+        if node.get("group"):
+            gx, gy, gw, gh = group_boxes[node["group"]]
+            x, y, w, h = bounds(items[node["id"]])
+            assert gx <= x and gy <= y and x + w <= gx + gw and y + h <= gy + gh
+    for edge in model["edges"]:
+        item = items[edge["id"]]
+        assert item.find(SVG + "path").get("d")
+        assert item.get("data-route") == "adaptive-label-waypoint"
+        assert _text(item.find(SVG + "text")) == edge["label"]
+    assert tall.get("data-print-orientation") == "portrait"
+
+
 def test_print_profile_does_not_silently_truncate_or_fallback():
     model = _model()
     model["nodes"][0]["label"] = "W" * 100
@@ -138,19 +173,19 @@ def test_print_profile_real_browser_text_and_boxes(tmp_path):
             pytest.fail("Chrome required for adaptive print geometry")
         pytest.skip("Chrome unavailable")
     pages = []
-    for grouped in (False, True):
+    for grouped, orientation in ((False, "landscape"), (True, "landscape"), (True, "portrait")):
         for size in (12, 24):
             svg = render_adaptive_knowledge_map(
                 _model(grouped=grouped),
-                print_profile=AdaptivePrintProfile(size, "A4", "landscape", 5),
+                print_profile=AdaptivePrintProfile(size, "A4", orientation, 5),
             )
             # SVG IDs are local to the individual documents, not duplicated
             # in one shared DOM where clip/marker URL lookup could alias.
-            page = tmp_path / f"diagram-{grouped}-{size}.html"
+            page = tmp_path / f"diagram-{grouped}-{orientation}-{size}.html"
             page.write_text("<html><body>" + svg + """
 <script>
 const svg=document.querySelector("svg"), view=svg.viewBox.baseVal;
-const boxes=[], issues=[];
+const boxes=[], groupBoxes=[], issues=[];
 const inside=(a,b)=>a.x>=b.x-.2 && a.y>=b.y-.2 &&
   a.x+a.width<=b.x+b.width+.2 && a.y+a.height<=b.y+b.height+.2;
 const itemSelector = ['[data-source-kind="node"]', '[data-source-kind="edge"]',
@@ -160,7 +195,14 @@ for(const g of svg.querySelectorAll(itemSelector)){
   if(!inside(box,view)) issues.push(g.dataset.sourceId+" outside");
   for(const t of g.querySelectorAll(":scope > text"))
     if(!inside(t.getBBox(),box)) issues.push(g.dataset.sourceId+" text outside");
-  if(g.dataset.sourceKind==="group")continue;
+  if(g.dataset.sourceKind==="group"){
+    for(const [id,b] of groupBoxes)
+      if(Math.min(box.x+box.width,b.x+b.width)-Math.max(box.x,b.x)>2 &&
+         Math.min(box.y+box.height,b.y+b.height)-Math.max(box.y,b.y)>2)
+        issues.push(g.dataset.sourceId+" overlaps group "+id);
+    groupBoxes.push([g.dataset.sourceId,box]);
+    continue;
+  }
   for(const [id,b] of boxes)
     if(Math.min(box.x+box.width,b.x+b.width)-Math.max(box.x,b.x)>2 &&
        Math.min(box.y+box.height,b.y+b.height)-Math.max(box.y,b.y)>2)
