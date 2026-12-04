@@ -403,7 +403,9 @@ def build_native_viewer(
         if adaptive_preview:
             raise NativeViewerError("adaptive preview requires a knowledge-map representation")
         if print_profile is not None:
-            raise AdaptivePreviewUnavailable("print profile requires a knowledge-map representation")
+            raise AdaptivePreviewUnavailable(
+                "print profile requires a knowledge-map representation"
+            )
         try:
             canvas = editing_document_to_json_canvas(source)
             model = json_canvas_to_editing_document(

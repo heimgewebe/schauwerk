@@ -724,7 +724,10 @@ def _native_render_cache_digest(
     if re.fullmatch(r"[0-9a-f]{64}", semantic_digest) is None:
         raise StandaloneEditorError("native input digest is missing or invalid")
     if print_profile is not None:
-        if normalized.get("schema_version") == NATIVE_DOCUMENT_SCHEMA or normalized.get("intent") != "knowledge_map":
+        if (
+            normalized.get("schema_version") == NATIVE_DOCUMENT_SCHEMA
+            or normalized.get("intent") != "knowledge_map"
+        ):
             raise StandaloneEditorError("Drucklayout erfordert eine semantische Wissenskarte")
         identity = "adaptive-print-v1:" + print_profile_key(print_profile) + ":" + semantic_digest
         return _sha256(identity.encode("ascii"))
@@ -1400,7 +1403,10 @@ def _run_native_viewer_build(
                      str(max(0.0, min(18.0, timeout_seconds - 10.0)))]
                     if adaptive_preview or print_profile is not None else []
                 ),
-                *(["--print-profile", print_profile_key(print_profile)] if print_profile is not None else []),
+                *(
+                    ["--print-profile", print_profile_key(print_profile)]
+                    if print_profile is not None else []
+                ),
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -1447,7 +1453,10 @@ def _run_native_viewer_build(
                     "native viewer projected bundle exceeds the 16 MiB bundle budget"
                 )
             if returncode == 4 and print_profile is not None:
-                raise StandaloneEditorError("Drucklayout konnte nicht vollständig und kollisionsfrei berechnet werden. Standardansicht bleibt erhalten.")
+                raise StandaloneEditorError(
+                    "Drucklayout konnte nicht vollständig und kollisionsfrei berechnet werden. "
+                    "Standardansicht bleibt erhalten."
+                )
             raise NativeViewerError("native viewer subprocess build failed")
     finally:
         if input_path is not None:
@@ -1688,7 +1697,9 @@ def _build_native_cache_record(
                             public_base_path=public_base_path, print_profile=print_profile,
                         )
                     except AdaptivePreviewUnavailable as exc:
-                        raise StandaloneEditorError("Drucklayout nicht vollständig verfügbar") from exc
+                        raise StandaloneEditorError(
+                            "Drucklayout nicht vollständig verfügbar"
+                        ) from exc
                 elif adaptive_preview:
                     build_native_viewer(
                         value, target, serve_binding=serve_binding,
@@ -2427,7 +2438,10 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
             if len(print_profile_headers) > 1:
                 raise StandaloneEditorError("duplicate native print profile")
             try:
-                print_profile = parse_print_profile(print_profile_headers[0]) if print_profile_headers else None
+                print_profile = (
+                    parse_print_profile(print_profile_headers[0])
+                    if print_profile_headers else None
+                )
             except NativeViewerError as exc:
                 raise StandaloneEditorError(str(exc)) from exc
             cache_digest = _native_render_cache_digest(
@@ -2495,7 +2509,10 @@ class _EditorRequestHandler(SimpleHTTPRequestHandler):
                 "input_digest": digest,
                 "renderer": NATIVE_RENDERER,
                 "url": f"{self.public_base_path}/native/{token}/index.html",
-                **({"print_profile": print_profile_key(print_profile)} if print_profile is not None else {}),
+                **(
+                    {"print_profile": print_profile_key(print_profile)}
+                    if print_profile is not None else {}
+                ),
             },
         )
         if delivered:

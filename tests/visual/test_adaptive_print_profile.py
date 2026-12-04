@@ -18,7 +18,9 @@ from schauwerk.visual.native_diagram import (
 )
 from schauwerk.visual.representation import RepresentationError
 
-FIXTURE = Path(__file__).resolve().parents[2] / "docs/operators/fixtures/golden/system-landscape-v1.json"
+FIXTURE = (
+    Path(__file__).resolve().parents[2] / "docs/operators/fixtures/golden/system-landscape-v1.json"
+)
 SVG = "{http://www.w3.org/2000/svg}"
 
 
@@ -80,8 +82,14 @@ def test_print_profile_ranks_complete_page_by_physical_scale():
     assert tall.get("data-input-digest") == wide.get("data-input-digest")
     assert set(_source_items(tall)) == set(_source_items(wide))
     assert not tall.findall(".//" + SVG + "g[@data-source-kind='group']")
-    assert AdaptivePrintProfile(16, "A3", "portrait", 5).fit_scale(*_dimensions(tall)) > portrait.fit_scale(*_dimensions(tall))
-    assert AdaptivePrintProfile(16, "A4", "portrait", 0).fit_scale(*_dimensions(tall)) > portrait.fit_scale(*_dimensions(tall))
+    assert (
+        AdaptivePrintProfile(16, "A3", "portrait", 5).fit_scale(*_dimensions(tall))
+        > portrait.fit_scale(*_dimensions(tall))
+    )
+    assert (
+        AdaptivePrintProfile(16, "A4", "portrait", 0).fit_scale(*_dimensions(tall))
+        > portrait.fit_scale(*_dimensions(tall))
+    )
 
 
 @pytest.mark.parametrize("grouped", [False, True])
@@ -145,7 +153,9 @@ const svg=document.querySelector("svg"), view=svg.viewBox.baseVal;
 const boxes=[], issues=[];
 const inside=(a,b)=>a.x>=b.x-.2 && a.y>=b.y-.2 &&
   a.x+a.width<=b.x+b.width+.2 && a.y+a.height<=b.y+b.height+.2;
-for(const g of svg.querySelectorAll('[data-source-kind="node"],[data-source-kind="edge"],[data-source-kind="group"]')){
+const itemSelector = ['[data-source-kind="node"]', '[data-source-kind="edge"]',
+  '[data-source-kind="group"]'].join(",");
+for(const g of svg.querySelectorAll(itemSelector)){
   const box=g.querySelector(":scope > rect").getBBox();
   if(!inside(box,view)) issues.push(g.dataset.sourceId+" outside");
   for(const t of g.querySelectorAll(":scope > text"))
@@ -176,8 +186,9 @@ document.documentElement.dataset.printAudit=issues.length ? issues.join("; ") : 
 def test_product_print_profile_switch_pdf_and_rejected_layout(tmp_path):
     import sys
 
-    from schauwerk.visual.standalone_editor import build_standalone_editor
     from test_standalone_editor_single_workspace import _run_workspace_browser_probe
+
+    from schauwerk.visual.standalone_editor import build_standalone_editor
 
     if os.environ.get("CI") and sys.version_info[:2] != (3, 12):
         pytest.skip("product browser probe runs on the Python 3.12 CI lane")
@@ -214,7 +225,8 @@ try {
   const printUrl = frame().src;
   assert(printUrl!==oldUrl,"render cache alias");
   assert(svg().dataset.inputDigest===original,"semantic digest changed");
-  assert(svg().querySelector('[data-source-kind="node"] > text').getAttribute("font-size")==="28","font unchanged");
+  const firstTitle = svg().querySelector('[data-source-kind="node"] > text');
+  assert(firstTitle.getAttribute("font-size")==="28","font unchanged");
   let pdf;
   const create = URL.createObjectURL.bind(URL);
   URL.createObjectURL = (blob) => {
@@ -233,7 +245,9 @@ try {
   };
   document.querySelector("#semanticPrintFont").value="12";
   document.querySelector("#semanticPrintButton").click();
-  await waitUntil(()=>document.querySelector("#status").textContent.includes("Layout nicht geändert"),"layout rejection");
+  await waitUntil(
+    ()=>document.querySelector("#status").textContent.includes("Layout nicht geändert"),
+    "layout rejection");
   window.fetch=fetchOriginal;
   assert(frame().src===printUrl && ready(),"rejected layout replaced active frame");
   assert(svg().dataset.inputDigest===original,"rejection changed source");

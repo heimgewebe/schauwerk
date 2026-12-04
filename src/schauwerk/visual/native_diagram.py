@@ -4593,7 +4593,8 @@ def _adaptive_card(
                 continue
             if any(
                 _adaptive_text_width(line, size=size) > width - 32
-                for lines, size in ((title, typography.title), (summary, typography.body)) for line in lines
+                for lines, size in ((title, typography.title), (summary, typography.body))
+                for line in lines
             ):
                 continue
             height = max(78, math.ceil((
@@ -4686,7 +4687,9 @@ def render_adaptive_knowledge_map(
 
     def header_geometry(layout_width: int) -> tuple[list[str], list[str], int, int]:
         titles = _adaptive_lines(model["title"], size=typography.heading, available=layout_width-96)
-        purposes = _adaptive_lines(model["purpose"], size=typography.edge, available=layout_width-96)
+        purposes = _adaptive_lines(
+            model["purpose"], size=typography.edge, available=layout_width-96,
+        )
         purpose_baseline = 82 + typography.body - 16 + (typography.heading + 4) * (len(titles)-1)
         bottom = max(112, purpose_baseline + (typography.edge + 4) * (len(purposes)-1) + 30)
         return titles, purposes, purpose_baseline, bottom
