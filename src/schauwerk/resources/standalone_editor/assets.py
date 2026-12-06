@@ -4019,9 +4019,9 @@ function printProtectedBoxes(svg) {
   }
 }
 
-/** Plan readable detail tiles from immutable bounds and physical page profile. */
-function planReadableTiles(svg, options) {
-  const protectedBoxes = options.protectedBoxes || [];
+/** Estimate nominal text size on the one-page vector overview.
+ * Use the same physical page box as the print stylesheet (.5mm tolerance). */
+function printOverviewMetrics(svg, options) {
   const bounds = (svg.getAttribute("viewBox") || "").trim()
     .split(/[\s,]+/).map(Number);
   if (bounds.length !== 4 || !bounds.every(Number.isFinite)
@@ -4034,7 +4034,22 @@ function planReadableTiles(svg, options) {
     const size = Number(element.getAttribute("font-size"));
     if (Number.isFinite(size) && size > 0) sourceFont = Math.min(sourceFont, size);
   }
-  if (!Number.isFinite(sourceFont)) sourceFont = 14;
+  const fit = Math.min(page.contentWidth / bounds[2],
+    (page.contentHeight - .5 * 72 / 25.4) / bounds[3]);
+  return { bounds, page, sourceFont: Number.isFinite(sourceFont) ? sourceFont : null,
+    minimumPt: Number.isFinite(sourceFont) ? sourceFont * fit : null };
+}
+
+/** Plan readable detail tiles from immutable bounds and physical page profile. */
+function planReadableTiles(svg, options) {
+  const protectedBoxes = options.protectedBoxes || [];
+  const overview = printOverviewMetrics(svg, options);
+  if (!overview) return null;
+  const { bounds, page, minimumPt } = overview;
+  // A readable overview needs no tile captions or seam overlap. Otherwise
+  // reserving the caption could create a wholly unnecessary extra page.
+  if (minimumPt !== null && minimumPt >= options.targetFont) return null;
+  const sourceFont = overview.sourceFont ?? 14;
   const scale = options.targetFont / sourceFont;
   // 6mm page caption plus 0.5mm print tolerance are physical space, not
   // an extra scale reduction after computing the target font.
@@ -4389,6 +4404,14 @@ function printNativeVectorPdf() {
       }
     });
     printDocument.body.insertBefore(readablePrint, svg);
+  }
+  const overview = printOverviewMetrics(svg, options);
+  if (overview && overview.minimumPt !== null) {
+    const minimum = overview.minimumPt.toFixed(1).replace(".", ",");
+    const belowTarget = overview.minimumPt < options.targetFont;
+    instruction.textContent = "Gesamtübersicht: kleinste Schrift rechnerisch ca. "
+      + minimum + " pt (Ziel " + options.targetFont + " pt). "
+      + (belowTarget ? "Unter Zielschrift. " : "") + instruction.textContent;
   }
   if (appendix) {
     instruction.textContent += " Abgekürzte Inhalte stehen vollständig im Textanhang.";

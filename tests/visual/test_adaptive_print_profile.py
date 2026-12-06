@@ -205,6 +205,33 @@ def _intent_model(intent):
     return model
 
 
+def test_disjoint_rank_groups_can_fold_vertically_for_readable_a4():
+    model = _intent_model("process")
+    profile = AdaptivePrintProfile(24, "A4", "landscape", 5)
+    root = ET.fromstring(render_adaptive_semantic_print(model, print_profile=profile))
+    width, height = _dimensions(root)
+    # The original horizontal group wrap reached only 7.95pt on this fixture.
+    # Require the improvement, rather than a particular strategy name.
+    assert 24 * profile.fit_scale(width, height) * 72 / 25.4 >= 9.7
+    items = _source_items(root)
+    assert set(items) == {
+        item["id"] for kind in ("groups", "nodes", "edges") for item in model[kind]
+    }
+    ranks = _adaptive_graph_ranks(model)
+    groups = sorted(
+        model["groups"],
+        key=lambda group: min(
+            ranks[node["id"]] for node in model["nodes"] if node.get("group") == group["id"]
+        ),
+    )
+    assert [group["id"] for group in groups] == [
+        group["id"] for group in sorted(
+            groups,
+            key=lambda group: (_bounds(items[group["id"]])[1], _bounds(items[group["id"]])[0]),
+        )
+    ]
+
+
 def _bounds(item):
     rect = item.find(SVG + "rect")
     return tuple(float(rect.get(k)) for k in ("x", "y", "width", "height"))
