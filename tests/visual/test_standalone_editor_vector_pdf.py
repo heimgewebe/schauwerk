@@ -54,6 +54,8 @@ def test_vector_pdf_print_is_separate_from_raster_download(tmp_path: Path) -> No
     assert 'height: calc(var(--print-content-height) - .5mm);' in css
     assert 'id="pdfPaperSize"' in html and 'id="pdfMargin"' in html
     assert 'id="pdfTargetFont"' in html
+    assert '<option value="9" selected>9 pt</option>' in html
+    assert 'Gesamtübersicht: kleinste Schrift rechnerisch ca.' in js
     assert 'body.schaubild-vector-print-tiled .print-tile-page' in css
     assert 'function planReadableTiles(svg, options)' in js
     assert 'function buildReadableTiles(printDocument, vector, plan)' in js
@@ -69,7 +71,7 @@ def test_readable_tile_plan_has_finite_limits(tmp_path: Path) -> None:
     output = tmp_path / "editor"
     build_standalone_editor(output)
     source = (output / "app.js").read_text(encoding="utf-8")
-    begin = source.index("function planReadableTiles(svg, options) {")
+    begin = source.index("function printOverviewMetrics(svg, options) {")
     end = source.index("/** Only the print copy", begin)
     helper = (output / "canvas-import.js").read_text(encoding="utf-8")
     page_start = helper.index("export function pdfPageGeometry(")
@@ -98,6 +100,16 @@ for (const invalid of ["0 0 -3 100", "0 0 NaN 100", "", "0 0 100 100"]) {
 }
 if (!plan("0 0 1000000 1000000")?.tooDense)
   throw Error("excessive tile plan must be reported");
+// This one-page portrait overview fits at 9 pt but not if a tile caption
+// is reserved. The overview must win instead of requiring a second page.
+const boundary = "0 0 700 1250";
+const metrics = printOverviewMetrics(svg(boundary), {size: "A4", marginMm: 5});
+if (!metrics || metrics.minimumPt < 9 || metrics.minimumPt >= 10)
+  throw Error("physical one-page text estimate is incorrect");
+if (plan(boundary) !== null || !plan(boundary, "A4", 10))
+  throw Error("only insufficiently readable overviews should require tiles");
+if (printOverviewMetrics(svg(boundary, "none"), {size: "A4"}).minimumPt !== null)
+  throw Error("missing nominal font metric must not be reported as measured");
 """
     result = subprocess.run(
         ["node", "-e", script], capture_output=True, text=True, timeout=15,
@@ -196,6 +208,10 @@ const wait = async (pred, label) => {
     await wait(() => childDoc.body.querySelector("svg"), "vector SVG");
     const link = childDoc.querySelector("link[rel=stylesheet]");
     if (!link) throw new Error("print stylesheet missing");
+    if (!/kleinste Schrift rechnerisch ca\. \d+,\d pt \(Ziel 9 pt\)/.test(
+          childDoc.querySelector(".print-instruction")?.textContent || "")) {
+      throw new Error("physical overview font estimate missing");
+    }
     link.dispatchEvent(new Event("load"));
     await wait(() => child.printed === 1, "print call");
     const fallbackButton = childDoc.body.querySelector("button.print-button");
@@ -281,7 +297,8 @@ const wait = async (pred, label) => {
         .find((item) => /^A4-Lesefassung \(/.test(item.textContent));
       const pageCount = Number(detailButton?.textContent.match(/\d+(?= Seiten)/)?.[0]);
       if (!(pageCount > 1 && pageCount <= 16) || denseWindow.printed !== 0
-          || !denseDoc.body.classList.contains("schauwerk-a4-landscape-5")) {
+          || !denseDoc.body.classList.contains("schauwerk-a4-landscape-5")
+          || !denseDoc.querySelector(".print-instruction")?.textContent.includes("Unter Zielschrift.")) {
         throw new Error("dense print did not offer an explicit A4 detail choice");
       }
       detailButton.click();

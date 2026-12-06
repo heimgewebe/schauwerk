@@ -5023,7 +5023,7 @@ def _render_adaptive_diagram(
         inner_gap = max(112, max((w + 56 for w, _, _ in label_plans.values()), default=0))
         inner_row_gap = max(96, max((h + 56 for _, h, _ in label_plans.values()), default=0))
         block_columns = columns
-        if mode == "rank-block-wrap":
+        if mode.startswith("rank-block-wrap"):
             block_columns = sorted(
                 columns, key=lambda group: min(graph_ranks[n["id"]] for n in group[2])
             )
@@ -5286,7 +5286,7 @@ def _render_adaptive_diagram(
                 group_counts = sorted({1, len(columns), min(2, len(columns)),
                                        min(3, len(columns))}) if block_wrap else [1, len(columns)]
                 if block_wrap:
-                    modes += ("rank-block-wrap",)
+                    modes += ("rank-block-wrap", "rank-block-wrap-vertical")
             else:
                 # Keep small branched graphs on a common axis. Fold long
                 # chains or large parallel/state layers into reading rows.
@@ -5301,7 +5301,9 @@ def _render_adaptive_diagram(
         for count in group_counts:
             for mode in modes:
                 check_budget()
-                linear_grouped = graph_ranks and len(columns) > 1 and mode != "rank-block-wrap"
+                linear_grouped = (
+                    graph_ranks and len(columns) > 1 and not mode.startswith("rank-block-wrap")
+                )
                 if linear_grouped and count not in (1, len(columns)):
                     continue
                 try:
