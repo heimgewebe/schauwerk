@@ -72,6 +72,85 @@ def test_print_profile_rejects_invalid_values(kwargs):
         AdaptivePrintProfile(**kwargs)
 
 
+def test_auto_print_profile_uses_effective_size_and_preserves_source():
+    from schauwerk.visual.native_viewer import parse_print_profile, print_profile_key
+
+    model = _model()
+    profile = parse_print_profile("A4,landscape,5,auto")
+    assert print_profile_key(profile) == "A4,landscape,5,auto"
+
+    def minimum_mm(item):
+        return min(
+            float(text.get("font-size")) for text in item.iter(SVG + "text")
+            if text.get("font-size") and "".join(text.itertext()).strip()
+        ) * profile.fit_scale(*_dimensions(item))
+
+    manual_roots = []
+    for size in (12, 14, 16, 18, 20, 24):
+        try:
+            manual_roots.append(ET.fromstring(render_adaptive_semantic_print(
+                model, print_profile=AdaptivePrintProfile(size, "A4", "landscape", 5),
+            )))
+        except AdaptivePreviewUnavailable:
+            continue
+    root = ET.fromstring(render_adaptive_semantic_print(model, print_profile=profile))
+    assert manual_roots
+    assert root.get("data-print-font-mode") == "auto"
+    assert root.get("data-print-font-search-complete") == "true"
+    assert minimum_mm(root) >= max(map(minimum_mm, manual_roots))
+    assert root.get("data-input-digest") == manual_roots[0].get("data-input-digest")
+    assert set(_source_items(root)) == set(_source_items(manual_roots[0]))
+    for node in model["nodes"]:
+        texts = _source_items(root)[node["id"]].findall(SVG + "text")
+        assert _text(texts[0]) == node["label"]
+        assert _text(texts[1]) == node["summary"]
+    with pytest.raises(AdaptivePreviewUnavailable):
+        render_adaptive_semantic_print(model, print_profile=profile, time_budget_seconds=0)
+
+
+def test_auto_print_prunes_and_certifies_compact_geometry(monkeypatch):
+    from schauwerk.visual import native_diagram
+
+    model = _model(grouped=True)
+    profile = AdaptivePrintProfile("auto", "A4", "auto", 5)
+    manual = render_adaptive_semantic_print(
+        model, print_profile=AdaptivePrintProfile(24, "A4", "auto", 5),
+    )
+    original = native_diagram._build_adaptive_candidate
+    full_renderings = []
+
+    def observe(*args, **kwargs):
+        if not kwargs.get("estimate_only"):
+            full_renderings.append(kwargs.get("compact_corridors", False))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(native_diagram, "_build_adaptive_candidate", observe)
+    automatic = render_adaptive_semantic_print(model, print_profile=profile)
+    root = ET.fromstring(automatic)
+    baseline = ET.fromstring(manual)
+    assert root.get("data-print-corridors") == "compact"
+    assert root.get("data-print-font-search-complete") == "true"
+    assert root.get("data-input-digest") == baseline.get("data-input-digest")
+    assert set(_source_items(root)) == set(_source_items(baseline))
+    assert native_diagram._adaptive_print_score(automatic, profile)[0] > (
+        native_diagram._adaptive_print_score(manual, profile)[0]
+    )
+    # Verify a structural reduction in expensive certification rather than
+    # timing a shared CI runner.
+    assert full_renderings == [False, True]
+
+    def reject_compact(*args, **kwargs):
+        if kwargs.get("compact_corridors") and not kwargs.get("estimate_only"):
+            raise AdaptivePreviewUnavailable("test: compact relation certificate failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(native_diagram, "_build_adaptive_candidate", reject_compact)
+    fallback = ET.fromstring(render_adaptive_semantic_print(model, print_profile=profile))
+    assert fallback.get("data-print-corridors") is None
+    assert _dimensions(fallback) == _dimensions(baseline)
+    assert set(_source_items(fallback)) == set(_source_items(baseline))
+
+
 def test_print_profile_ranks_complete_page_by_physical_scale():
     model = _model()
     portrait = AdaptivePrintProfile(16, "A4", "portrait", 5)
@@ -524,12 +603,23 @@ try {
   const original = svg().dataset.inputDigest;
   const oldUrl = frame().src;
   assert(!document.querySelector("#semanticPrintControls").hidden,"missing profile controls");
+  const autoSelector = document.querySelector("#semanticPrintFont");
+  assert(autoSelector.value==="auto","automatic size should be preselected");
+  document.querySelector("#pdfOrientation").value="portrait";
+  document.querySelector("#semanticPrintButton").click();
+  await waitUntil(()=>ready() && svg().dataset.printFontMode==="auto","automatic print layout");
+  const autoUrl = frame().src;
+  assert(autoUrl!==oldUrl && svg().dataset.inputDigest===original,"automatic identity changed");
+  assert(["12","14","16","18","20","24"].includes(svg().dataset.printFontSize),
+    "automatic font not resolved");
+  assert(document.querySelector("#semanticPrintState").textContent.includes("automatisch"),
+    "automatic state missing");
   document.querySelector("#semanticPrintFont").value="24";
   document.querySelector("#pdfOrientation").value="portrait";
   document.querySelector("#semanticPrintButton").click();
   await waitUntil(()=>ready() && svg().dataset.printFontSize==="24","print layout");
   const printUrl = frame().src;
-  assert(printUrl!==oldUrl,"render cache alias");
+  assert(printUrl!==oldUrl && printUrl!==autoUrl,"render cache alias");
   assert(svg().dataset.inputDigest===original,"semantic digest changed");
   const firstTitle = svg().querySelector('[data-source-kind="node"] > text');
   assert(firstTitle.getAttribute("font-size")==="28","font unchanged");

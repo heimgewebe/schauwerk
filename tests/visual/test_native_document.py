@@ -433,7 +433,35 @@ def test_canvas_font_size_reflows_labels_without_geometry_mutation(size: int) ->
     assert int(edge.find(f"{SVG_NS}rect").get("height")) == size + 12
 
 
-@pytest.mark.parametrize("value", [True, "20", 20.0, 0, 13, 100])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_canvas_auto_font_grows_large_text_nodes_without_repositioning(explicit) -> None:
+    canvas = {
+        "nodes": [
+            {"id": "large", "type": "text", "x": -60, "y": 100,
+             "width": 300, "height": 140, "text": "Start"},
+            {"id": "small", "type": "text", "x": 450, "y": 100,
+             "width": 100, "height": 36, "text": "A"},
+        ],
+        "edges": [],
+        "schauwerk": {"fontSize": "auto"},
+    }
+    if not explicit:
+        del canvas["schauwerk"]
+    document = json_canvas_to_editing_document(canvas)
+    assert editing_document_to_json_canvas(document) == canvas
+    root = ET.fromstring(render_native_editing_document(document))
+    large = root.find(f".//{SVG_NS}g[@data-source-id='large']")
+    small = root.find(f".//{SVG_NS}g[@data-source-id='small']")
+    assert large.find(f"{SVG_NS}text").get("font-size") == "24"
+    assert 12 <= int(small.find(f"{SVG_NS}text").get("font-size")) < 24
+    for group, original in ((large, canvas["nodes"][0]), (small, canvas["nodes"][1])):
+        assert group.get("data-text-truncated") is None
+        rect = group.find(f"{SVG_NS}rect")
+        for name in ("x", "y", "width", "height"):
+            assert rect.get(name) == str(original[name])
+
+
+@pytest.mark.parametrize("value", [True, "20", 20.0, 0, 13, 100, "AUTO", {}, None])
 def test_canvas_font_size_invalid_value_rejected(value: object) -> None:
     with pytest.raises(NativeDocumentError, match="schauwerk.fontSize"):
         validate_json_canvas({"schauwerk": {"fontSize": value}})

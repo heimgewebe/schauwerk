@@ -346,11 +346,15 @@ def _projected_file_records(
 
 def parse_print_profile(value: str) -> AdaptivePrintProfile:
     """Parse one bounded canonical render-option key, not semantic JSON."""
-    match = re.fullmatch(r"(A4|A3),(auto|portrait|landscape),(0|5),(12|14|16|18|20|24)", value)
+    match = re.fullmatch(
+        r"(A4|A3),(auto|portrait|landscape),(0|5),(auto|12|14|16|18|20|24)", value,
+    )
     if match is None:
         raise NativeViewerError("invalid native print profile")
     paper, orientation, margin, font = match.groups()
-    return AdaptivePrintProfile(int(font), paper, orientation, int(margin))
+    return AdaptivePrintProfile(
+        "auto" if font == "auto" else int(font), paper, orientation, int(margin),
+    )
 
 
 def print_profile_key(profile: AdaptivePrintProfile) -> str:

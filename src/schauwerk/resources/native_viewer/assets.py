@@ -59,9 +59,10 @@ INDEX_HTML = r"""<!doctype html>
             <div class="edge-port-controls document-only" id="canvasTypography" hidden>
               <label for="canvasFontSize">Schrift-Zielgröße</label>
               <select id="canvasFontSize" aria-label="Schrift-Zielgröße des Canvas" title="Knotenschrift wird bei Bedarf an den vorhandenen Platz angepasst; Kantenbeschriftungen werden neu angeordnet.">
+                <option value="auto" selected>Automatisch (12–24 px)</option>
                 <option value="12">12 px</option>
                 <option value="14">14 px</option>
-                <option value="16" selected>16 px</option>
+                <option value="16">16 px</option>
                 <option value="18">18 px</option>
                 <option value="20">20 px</option>
                 <option value="24">24 px</option>
@@ -1245,7 +1246,10 @@ const printVariant = adaptivePreview && svg.dataset.printPaper
 if (printVariant && !/^(A4|A3),(auto|portrait|landscape),(0|5),(12|14|16|18|20|24)$/.test(printVariant)) {
   throw new Error("Invalid native print layout identity");
 }
-const STORAGE_KEY = `schauwerk.native-viewer.layout.v1.${inputDigest}${adaptivePreview ? ".adaptive" : ""}${printVariant ? ".print." + printVariant : ""}`;
+const automaticPrint = printVariant && svg.dataset.printFontMode === "auto";
+const autoPrintSuffix = automaticPrint
+  ? ".auto." + (svg.dataset.printCorridors === "compact" ? "compact" : "standard") : "";
+const STORAGE_KEY = `schauwerk.native-viewer.layout.v1.${inputDigest}${adaptivePreview ? ".adaptive" : ""}${printVariant ? ".print." + printVariant : ""}${autoPrintSuffix}`;
 const nodes = new Map();
 const baseTransforms = new Map();
 const edges = new Map();
@@ -3055,7 +3059,7 @@ function updateDocumentToolbarState() {
   if (typography instanceof HTMLElement) typography.hidden = observationMode;
   if (fontSize instanceof HTMLSelectElement) {
     fontSize.disabled = observationMode;
-    fontSize.value = String(sourceModel?.source?.schauwerk?.fontSize ?? 16);
+    fontSize.value = String(sourceModel?.source?.schauwerk?.fontSize ?? "auto");
   }
   const hasNode = Boolean(selectedId && nodes.has(selectedId));
   const hasEdge = Boolean(selectedEdgeId && edges.has(selectedEdgeId));
@@ -4156,13 +4160,13 @@ smartRoutingButton?.addEventListener("click", () => {
 });
 document.querySelector("#canvasFontSize")?.addEventListener("change", (event) => {
   if (!documentEditorHosted || observationMode) return;
-  const value = Number(event.target.value);
-  if (![12, 14, 16, 18, 20, 24].includes(value)) return;
+  const raw = event.target.value;
+  const value = raw === "auto" ? raw : Number(raw);
+  if (value !== "auto" && ![12, 14, 16, 18, 20, 24].includes(value)) return;
   const snapshot = documentSnapshot();
   if (!snapshot) return;
   const extension = { ...(snapshot.source.schauwerk || {}) };
-  if (value === 16) delete extension.fontSize;
-  else extension.fontSize = value;
+  extension.fontSize = value;
   if (Object.keys(extension).length) snapshot.source.schauwerk = extension;
   else delete snapshot.source.schauwerk;
   rebuildDocument(snapshot);
