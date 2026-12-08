@@ -136,7 +136,7 @@ INDEX_HTML = r"""<!doctype html>
             </label>
             <div id="semanticPrintControls" hidden>
               <label class="export-setting">Schriftgröße im Drucklayout
-                <select id="semanticPrintFont"><option>12</option><option>14</option><option selected>16</option><option>18</option><option>20</option><option>24</option></select>
+                <select id="semanticPrintFont"><option value="auto" selected>Automatisch (Fläche nutzen)</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>24</option></select>
               </label>
               <p id="semanticPrintState" role="status" aria-live="polite">Standardlayout aktiv</p>
               <button class="button compact" id="semanticPrintButton" type="button" title="Diagramm mit neuer Text- und Seitengeometrie berechnen">Drucklayout (Vorschau)</button>
@@ -3163,6 +3163,11 @@ async function launchNative(load, options = {}) {
       frame = replaceEditorFrame();
       showWorkspace();
     }
+    if (activeSemanticPrintProfile?.endsWith(",auto")) {
+      frame.addEventListener("load", () => {
+        if (frame === elements.frame) syncSemanticPrintState();
+      }, { once: true });
+    }
     frame.src = currentNativeUrl;
     setEngineMode("native");
     const readyStatus = (
@@ -3745,8 +3750,8 @@ function readPdfOptions() {
 
 function selectedSemanticPrintProfile() {
   const options = readPdfOptions();
-  const font = Number(document.querySelector("#semanticPrintFont").value);
-  return [12, 14, 16, 18, 20, 24].includes(font)
+  const font = document.querySelector("#semanticPrintFont").value;
+  return ["auto", "12", "14", "16", "18", "20", "24"].includes(font)
     ? [options.size, options.orientation, options.marginMm, font].join(",")
     : null;
 }
@@ -3760,8 +3765,20 @@ function syncSemanticPrintState() {
   const [size, orientation, margin, font] = activeSemanticPrintProfile.split(",");
   const direction = {auto: "Automatisch", portrait: "Hochformat", landscape: "Querformat"};
   const pending = activeSemanticPrintProfile !== selectedSemanticPrintProfile();
+  let fontLabel = font === "auto" ? "automatisch" : font;
+  if (font === "auto") {
+    try {
+      const rendered = elements.frame.contentDocument?.querySelector('svg[data-print-font-mode="auto"]');
+      const data = rendered?.dataset;
+      if (data?.inputDigest === currentNativeInputDigest && data.printPaper === size
+          && data.printOrientation === orientation && data.printMarginMm === margin) {
+        fontLabel += " (" + data.printFontSize + ")";
+        if (data.printFontSearchComplete === "false") fontLabel += " · Suche zeitlich begrenzt";
+      }
+    } catch (_) { /* The replacement frame may still be loading. */ }
+  }
   state.textContent = "Aktiv: " + size + " · " + direction[orientation] + " · "
-    + margin + " mm · Schrift " + font
+    + margin + " mm · Schrift " + fontLabel
     + (pending ? " · Änderungen noch nicht angewendet." : "");
 }
 

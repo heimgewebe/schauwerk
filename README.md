@@ -339,3 +339,15 @@ Ein Einseiten-Überblick kann bei dichten Diagrammen kleine physische Schrift
 erfordern; die Vektor-Lesefassung bietet dann mehrere Papierseiten. Eine
 größere intrinsische Schriftgröße ist keine Garantie für proportional größere
 Druckschrift, weil Karten, Zeilenumbrüche und Papierfit gemeinsam wirken.
+„Automatisch (Fläche nutzen)“ ist deshalb die Vorauswahl für das Drucklayout:
+Der Renderer schätzt zuerst die erreichbare physische Schriftgröße für die
+zulässigen Schrift- und Korridorvarianten ab. Nur potenziell bessere Layouts
+werden vollständig geroutet und geprüft. Er bewertet kleinste Druckschrift,
+Seitenausnutzung und mittlere Schriftgröße; manuelle Größen bleiben verfügbar.
+Bei Zeitbudgetende bleibt das beste bereits gültige Ergebnis. Die Suche ist
+begrenzt und garantiert kein mathematisches globales Optimum.
+JSON Canvas verwendet ohne ausdrückliche Präferenz automatisch 12–24 px für
+Textknoten, ohne ihre Geometrie oder Quelle zu verändern. Gruppen und Kanten
+behalten eine gemeinsame Grundschrift. Jede manuelle Größe wird ausdrücklich
+im Dokument gespeichert. Ältere Dateien ohne Größenpräferenz folgen der neuen
+Automatik; explizite Größen bleiben unverändert.

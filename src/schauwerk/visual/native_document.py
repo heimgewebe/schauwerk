@@ -201,11 +201,13 @@ def validate_json_canvas(value: Any) -> dict[str, Any]:
             "simple", "smart",
         ):
             raise NativeDocumentError("schauwerk.edgeRouting must be simple or smart")
-        if "fontSize" in extension and (
+        if "fontSize" in extension and extension["fontSize"] != "auto" and (
             type(extension["fontSize"]) is not int
             or extension["fontSize"] not in CANVAS_FONT_SIZES
         ):
-            raise NativeDocumentError("schauwerk.fontSize must be one of 12, 14, 16, 18, 20, 24")
+            raise NativeDocumentError(
+                "schauwerk.fontSize must be auto or one of 12, 14, 16, 18, 20, 24"
+            )
     nodes_value = value.get("nodes", [])
     edges_value = value.get("edges", [])
     if not isinstance(nodes_value, list) or not isinstance(edges_value, list):

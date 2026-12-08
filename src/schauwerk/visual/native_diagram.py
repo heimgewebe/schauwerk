@@ -9,14 +9,15 @@ import re
 import textwrap
 import time
 import unicodedata
+import xml.etree.ElementTree as ET
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from html import escape
 from itertools import chain
-from typing import Any
+from typing import Any, Literal
 
 from .grammar import GRAMMAR_SCHEMA_VERSION
 from .grapheme import (
@@ -4466,13 +4467,15 @@ class AdaptivePreviewUnavailable(RepresentationError):
 class AdaptivePrintProfile:
     """Optional render-only profile; never part of the semantic input digest."""
 
-    font_size: int = CANVAS_DEFAULT_FONT_SIZE
+    font_size: int | Literal["auto"] = CANVAS_DEFAULT_FONT_SIZE
     paper_size: str = "A4"
     orientation: str = "auto"
     margin_mm: int = 5
 
     def __post_init__(self) -> None:
-        if type(self.font_size) is not int or self.font_size not in CANVAS_FONT_SIZES:
+        if self.font_size != "auto" and (
+            type(self.font_size) is not int or self.font_size not in CANVAS_FONT_SIZES
+        ):
             raise RepresentationError("unsupported adaptive print font size")
         if self.paper_size not in ("A4", "A3"):
             raise RepresentationError("unsupported adaptive print paper size")
@@ -4700,18 +4703,143 @@ def render_adaptive_semantic_print(
     )
 
 
+def _adaptive_print_score(svg: str, profile: AdaptivePrintProfile) -> tuple[float, float, float]:
+    """Rank complete layouts by effective text size, not intrinsic SVG size."""
+    root = ET.fromstring(svg)
+    width, height = int(root.attrib["width"]), int(root.attrib["height"])
+    scale = profile.fit_scale(width, height)
+    sizes = [
+        float(item.attrib["font-size"])
+        for item in root.iter("{http://www.w3.org/2000/svg}text")
+        if "font-size" in item.attrib and "".join(item.itertext()).strip()
+    ]
+    return (
+        min(sizes) * scale,
+        width * height * scale**2,
+        sum(sizes) / len(sizes) * scale,
+    )
+
+
+@dataclass(frozen=True)
+class _AdaptivePrintEstimate:
+    minimum_mm_upper_bound: float
+    spacing: tuple[int, int]
+
+
+def _render_adaptive_auto(
+    value: Mapping[str, Any], *, time_budget_seconds: float | None,
+    print_profile: AdaptivePrintProfile, supported_intents: frozenset[str],
+) -> str:
+    """Rank cheap geometry first, certify only potentially better candidates."""
+    deadline = None if time_budget_seconds is None else time.monotonic() + time_budget_seconds
+
+    def remaining() -> float | None:
+        return None if deadline is None else deadline - time.monotonic()
+
+    def expired() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    estimates = []
+    seen = set()
+    last_failure = None
+    complete = True
+    for size in sorted(CANVAS_FONT_SIZES, reverse=True):
+        if expired():
+            complete = False
+            break
+        for compact in (False, True):
+            if expired():
+                complete = False
+                break
+            try:
+                estimate = _build_adaptive_candidate(
+                    value, time_budget_seconds=remaining(),
+                    print_profile=replace(print_profile, font_size=size),
+                    supported_intents=supported_intents,
+                    estimate_only=True, compact_corridors=compact,
+                )
+            except AdaptivePreviewUnavailable as exc:
+                last_failure = exc
+                if expired():
+                    complete = False
+                    break
+                continue
+            assert isinstance(estimate, _AdaptivePrintEstimate)
+            identity = (size, estimate.spacing)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            estimates.append((estimate.minimum_mm_upper_bound, size, compact))
+    estimates.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    # Establish a normal-spacing fallback first. More compact plans must
+    # actually pass the existing complete routing certificate.
+    normal = next((item for item in estimates if not item[2]), None)
+    if normal is not None:
+        estimates.remove(normal)
+        estimates.insert(0, normal)
+    best = None
+    for bound, size, compact in estimates:
+        # The geometry-only bound cannot be exceeded by any certified
+        # geometry in this candidate's existing layout search.
+        if best is not None and bound < best[0][0] - 1e-9:
+            break
+        if expired():
+            complete = False
+            break
+        try:
+            svg = _build_adaptive_candidate(
+                value, time_budget_seconds=remaining(),
+                print_profile=replace(print_profile, font_size=size),
+                supported_intents=supported_intents, compact_corridors=compact,
+            )
+        except AdaptivePreviewUnavailable as exc:
+            last_failure = exc
+            if expired():
+                complete = False
+                break
+            continue
+        assert isinstance(svg, str)
+        score = _adaptive_print_score(svg, print_profile)
+        if best is None or score > best[0]:
+            best = (score, size, svg)
+    if best is None:
+        raise AdaptivePreviewUnavailable(
+            "adaptive print: no certified automatic font layout"
+        ) from last_failure
+    _, size, svg = best
+    complete_text = "true" if complete else "false"
+    return svg.replace(
+        f'data-print-font-size="{size}"',
+        f'data-print-font-size="{size}" data-print-font-mode="auto" '
+        f'data-print-font-search-complete="{complete_text}"',
+        1,
+    )
+
+
 def _render_adaptive_diagram(
     value: Mapping[str, Any], *, time_budget_seconds: float | None,
     print_profile: AdaptivePrintProfile | None, supported_intents: frozenset[str],
 ) -> str:
-    """Experimental complete SVG preview; not the default production renderer.
+    """Render a manual profile or select an automatic certified layout."""
+    if isinstance(print_profile, AdaptivePrintProfile) and print_profile.font_size == "auto":
+        return _render_adaptive_auto(
+            value, time_budget_seconds=time_budget_seconds,
+            print_profile=print_profile, supported_intents=supported_intents,
+        )
+    result = _build_adaptive_candidate(
+        value, time_budget_seconds=time_budget_seconds,
+        print_profile=print_profile, supported_intents=supported_intents,
+    )
+    assert isinstance(result, str)
+    return result
 
-    Route each relation through its own allocated label rectangle. The two
-    certified legs terminate at opposite label sides; the hidden connector
-    within the rectangle preserves a single continuous semantic SVG path.
-    Failure is explicit: never silently omit a relation or truncate its text.
-    The preview budget is intentionally narrower than the production contract.
-    """
+
+def _build_adaptive_candidate(
+    value: Mapping[str, Any], *, time_budget_seconds: float | None,
+    print_profile: AdaptivePrintProfile | None, supported_intents: frozenset[str],
+    estimate_only: bool = False, compact_corridors: bool = False,
+) -> str | _AdaptivePrintEstimate:
+    """Plan geometry and, unless probing, certify all relations and emit SVG."""
     deadline = None if time_budget_seconds is None else time.monotonic() + time_budget_seconds
 
     def check_budget() -> None:
@@ -4729,7 +4857,7 @@ def _render_adaptive_diagram(
     if print_profile is not None and not isinstance(print_profile, AdaptivePrintProfile):
         raise RepresentationError("invalid adaptive print profile")
     typography = _AdaptiveTypography(
-        print_profile.font_size if print_profile is not None else CANVAS_DEFAULT_FONT_SIZE,
+        int(print_profile.font_size) if print_profile is not None else CANVAS_DEFAULT_FONT_SIZE,
         show_kind=intent != "knowledge_map",
     )
     plans = {n["id"]: _adaptive_card(n, typography=typography) for n in model["nodes"]}
@@ -4773,6 +4901,23 @@ def _render_adaptive_diagram(
     if print_profile is not None and label_plans:
         gap = max(gap, max(w for w, _, _ in label_plans.values()) + 56)
         row_gap = max(row_gap, max(h for _, h, _ in label_plans.values()) + 56)
+
+    required_gap = max((w + 56 for w, _, _ in label_plans.values()), default=0)
+    required_row_gap = max((h + 56 for _, h, _ in label_plans.values()), default=0)
+    if compact_corridors:
+        gap = max(64, required_gap)
+        row_gap = max(56, required_row_gap)
+    inner_gap = max(64 if compact_corridors else 112, required_gap)
+    inner_row_gap = max(56 if compact_corridors else 96, required_row_gap)
+
+    def estimate(scale: float) -> _AdaptivePrintEstimate:
+        # The nonempty purpose always renders at edge size. Ordered and
+        # directed diagrams also render a kind label on every node.
+        minimum = (
+            typography.kind_size if typography.show_kind and model["nodes"] else typography.edge
+        )
+        spacing = (gap, row_gap) if intent == "knowledge_map" else (inner_gap, inner_row_gap)
+        return _AdaptivePrintEstimate(minimum * scale, spacing)
 
     def column_width(members: Sequence[Mapping[str, Any]]) -> int:
         return max([plans[n["id"]].width for n in members] + [160]) + 36
@@ -4907,8 +5052,6 @@ def _render_adaptive_diagram(
         # Groups occupy perpendicular lanes. Disjoint rank intervals may
         # share a lane; intersecting intervals never overlap.
         horizontal = mode == "rank-horizontal"
-        inner_gap = max(112, max((w + 56 for w, _, _ in label_plans.values()), default=0))
-        inner_row_gap = max(96, max((h + 56 for _, h, _ in label_plans.values()), default=0))
         cross_gap, axis_gap = (
             (inner_row_gap, inner_gap) if horizontal else (inner_gap, inner_row_gap)
         )
@@ -5020,8 +5163,6 @@ def _render_adaptive_diagram(
         # states retain graph layers (including parallel branches / SCCs).
         # Only geometry is rearranged, never semantic groups or edges.
         blocks = []
-        inner_gap = max(112, max((w + 56 for w, _, _ in label_plans.values()), default=0))
-        inner_row_gap = max(96, max((h + 56 for _, h, _ in label_plans.values()), default=0))
         block_columns = columns
         if mode.startswith("rank-block-wrap"):
             block_columns = sorted(
@@ -5325,6 +5466,10 @@ def _render_adaptive_diagram(
                 scale = print_profile.fit_scale(candidate[3], candidate[4])
                 candidates.append((-scale, count, mode, candidate))
         candidates.sort(key=lambda item: item[:3])
+        if estimate_only:
+            if not candidates:
+                raise AdaptivePreviewUnavailable("adaptive print: no feasible paper geometry")
+            return estimate(-candidates[0][0])
         best = None
         for index, (negative_scale, count, mode, candidate) in enumerate(candidates):
             if index >= 3 and best is not None:
@@ -5353,6 +5498,8 @@ def _render_adaptive_diagram(
         # Keep the no-profile path (including all historic golden geometry)
         # and the existing ungrouped print grid unchanged.
         geometry = build_geometry(len(columns))
+        if estimate_only:
+            return estimate(print_profile.fit_scale(geometry[3], geometry[4]))
         certified = certify(geometry)
     else:
         # Generate inexpensive candidate geometries first, then certify a
@@ -5371,6 +5518,10 @@ def _render_adaptive_diagram(
             scale = print_profile.fit_scale(candidate[3], candidate[4])
             candidates.append((-scale, count, candidate))
         candidates.sort(key=lambda item: item[:2])
+        if estimate_only:
+            if not candidates:
+                raise AdaptivePreviewUnavailable("adaptive print: no feasible grouped geometry")
+            return estimate(-candidates[0][0])
         shortlist = candidates[:2]
         baseline = next((item for item in candidates if item[1] == len(columns)), None)
         if baseline is not None and baseline not in shortlist:
@@ -5406,6 +5557,8 @@ def _render_adaptive_diagram(
         title_lines, purpose_lines, purpose_y, header_bottom,
     ) = geometry
     lookup, routes, port_lane, box, _detour = certified
+    if compact_corridors:
+        strategy_attributes += 'data-print-corridors="compact" '
     profile_attributes = (
         f'data-print-paper="{print_profile.paper_size}" '
         f'data-print-orientation="{print_profile.orientation}" '
@@ -15840,10 +15993,12 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         if isinstance(source_canvas, Mapping)
         else {}
     )
-    node_font_size = (
-        routing_options.get("fontSize", CANVAS_DEFAULT_FONT_SIZE)
-        if isinstance(routing_options, Mapping) else CANVAS_DEFAULT_FONT_SIZE
+    node_font_preference = (
+        routing_options.get("fontSize", "auto")
+        if isinstance(routing_options, Mapping) else "auto"
     )
+    auto_canvas_font = node_font_preference == "auto"
+    node_font_size = CANVAS_DEFAULT_FONT_SIZE if auto_canvas_font else node_font_preference
     if type(node_font_size) is not int or node_font_size not in CANVAS_FONT_SIZES:
         raise NativeDocumentError("invalid Canvas font size")
     edge_font_size = node_font_size - 2
@@ -16082,7 +16237,11 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             height,
             max_lines=node_line_budget,
             max_bytes=node_text_byte_budget,
-            preferred_size=node_font_size,
+            # A group is a container, not an empty text box.
+            preferred_size=(
+                max(CANVAS_FONT_SIZES)
+                if auto_canvas_font and node_type == "text" else node_font_size
+            ),
         )
         text_layout = _canvas_limit_text_layout_bytes(
             text_layout,

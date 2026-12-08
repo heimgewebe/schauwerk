@@ -161,36 +161,60 @@ const wait = async (pred, label) => {
     && !frame.inert && frame.contentDocument?.querySelector("path.native-edge-hit"), "initial canvas ready");
   // Exercise the real host, server renderer, persisted source and undo.
   const fontSelector = frame.contentDocument.querySelector("#canvasFontSize");
-  if (!fontSelector || fontSelector.disabled || fontSelector.value !== "16"
+  if (!fontSelector || fontSelector.disabled || fontSelector.value !== "auto"
       || fontSelector.closest("#canvasTypography").hidden)
     throw new Error("native Canvas font control unavailable");
   const originalNode = frame.contentDocument.querySelector('[data-source-id="start"] > rect');
   const originalGeometry = ["x", "y", "width", "height"].map(key => originalNode.getAttribute(key));
   const initialFontFrame = frame;
-  fontSelector.value = "24";
+  fontSelector.value = "16";
   fontSelector.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
   await wait(() => {
     frame = document.querySelector("#editorFrame");
     return frame !== initialFontFrame && !frame.inert
-      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "24"
-      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "24"
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "16"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "16"
       && !document.querySelector("#nativeUndoButton").disabled;
   }, "native typography rerender");
   const resizedNode = frame.contentDocument.querySelector('[data-source-id="start"] > rect');
   const resizedGeometry = ["x", "y", "width", "height"].map(key => resizedNode.getAttribute(key));
   if (JSON.stringify(originalGeometry) !== JSON.stringify(resizedGeometry)
-      || frame.contentDocument.querySelector('[data-source-id="flow"] > text')?.getAttribute("font-size") !== "22"
-      || !localStorage.getItem("schauwerk.native-schaubild.draft.v1")?.includes('"fontSize":24'))
+      || frame.contentDocument.querySelector('[data-source-id="flow"] > text')?.getAttribute("font-size") !== "14"
+      || !localStorage.getItem("schauwerk.native-schaubild.draft.v1")?.includes('"fontSize":16'))
     throw new Error("typography changed geometry or was not saved");
   const changedFontFrame = frame;
   document.querySelector("#nativeUndoButton").click();
   await wait(() => {
     frame = document.querySelector("#editorFrame");
     return frame !== changedFontFrame && !frame.inert
-      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "16"
-      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "16"
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "auto"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "24"
       && !document.querySelector("#nativeRedoButton").disabled;
   }, "native typography undo");
+  const beforeAutoFrame = frame;
+  const autoSelector = frame.contentDocument.querySelector("#canvasFontSize");
+  autoSelector.value = "auto";
+  autoSelector.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  await wait(() => {
+    frame = document.querySelector("#editorFrame");
+    return frame !== beforeAutoFrame && !frame.inert
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "auto"
+      && frame.contentDocument?.querySelector('[data-source-id="start"] > text')?.getAttribute("font-size") === "24"
+      && !document.querySelector("#nativeUndoButton").disabled;
+  }, "automatic Canvas typography");
+  if (!localStorage.getItem("schauwerk.native-schaubild.draft.v1")?.includes('"fontSize":"auto"')
+      || JSON.stringify(["x", "y", "width", "height"].map(key =>
+        frame.contentDocument.querySelector('[data-source-id="start"] > rect').getAttribute(key)))
+        !== JSON.stringify(originalGeometry))
+    throw new Error("automatic typography changed geometry or was not saved");
+  const autoFrame = frame;
+  document.querySelector("#nativeUndoButton").click();
+  await wait(() => {
+    frame = document.querySelector("#editorFrame");
+    return frame !== autoFrame && !frame.inert
+      && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "auto"
+      && !document.querySelector("#nativeRedoButton").disabled;
+  }, "automatic typography undo");
   const sourceBounds = frame.contentDocument.querySelector("#nativeDiagram").getAttribute("viewBox");
   const previousFrame = frame.getAttribute("src");
   const previousDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
