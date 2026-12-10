@@ -434,7 +434,7 @@ def test_canvas_font_size_reflows_labels_without_geometry_mutation(size: int) ->
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-def test_canvas_auto_font_grows_large_text_nodes_without_repositioning(explicit) -> None:
+def test_canvas_auto_font_keeps_peers_equal_and_source_geometry(explicit) -> None:
     canvas = {
         "nodes": [
             {"id": "large", "type": "text", "x": -60, "y": 100,
@@ -455,15 +455,23 @@ def test_canvas_auto_font_grows_large_text_nodes_without_repositioning(explicit)
     assert large.find(f"{SVG_NS}text").get("font-size") == "24"
     small_label = small.find(f"{SVG_NS}text")
     assert small_label.text == "Übung"
-    assert small_label.get("font-size") == "19"
-    # The 36px card previously placed a 19px label just 5px above its edge.
-    assert 100 + 19 <= int(small_label.get("y")) <= 100 + 36 - 9
+    assert small_label.get("font-size") == "24"
+    # Expand derived geometry instead of shrinking the peer font.
+    small_rect = small.find(f"{SVG_NS}rect")
+    assert int(small_rect.get("height")) > 36
+    assert int(small_label.get("y")) <= (
+        int(small_rect.get("y")) + int(small_rect.get("height")) - 10
+    )
     assert large.find(f"{SVG_NS}text").get("y") == str(100 + 24 + 12)
+    assert root.get("data-canvas-geometry") == "adaptive"
     for group, original in ((large, canvas["nodes"][0]), (small, canvas["nodes"][1])):
         assert group.get("data-text-truncated") is None
         rect = group.find(f"{SVG_NS}rect")
-        for name in ("x", "y", "width", "height"):
-            assert rect.get(name) == str(original[name])
+        assert rect.get("x") == str(original["x"])
+        assert rect.get("y") == str(original["y"])
+        assert int(rect.get("width")) >= original["width"]
+        assert int(rect.get("height")) >= original["height"]
+    assert editing_document_to_json_canvas(document) == canvas
 
 
 @pytest.mark.parametrize("value", [True, "20", 20.0, 0, 13, 100, "AUTO", {}, None])

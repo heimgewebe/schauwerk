@@ -1826,6 +1826,15 @@ function resetEdgeLabel(edgeState) {
 function nodeModelsAtLiveCoordinates() {
   return sourceModel.nodes.map(node => {
     const delta = nodeOffset(overrides, String(node.id), documentOffsetBudget);
+    const derived = svg.dataset.canvasGeometry === "adaptive"
+      ? liveBounds(String(node.id)) : null;
+    if (derived) {
+      return {
+        id: String(node.id), type: String(node.type),
+        x: Math.round(derived.x), y: Math.round(derived.y),
+        width: Math.round(derived.width), height: Math.round(derived.height),
+      };
+    }
     return {
       id: String(node.id), type: String(node.type),
       x: Math.round(Number(node.x) + delta.x),

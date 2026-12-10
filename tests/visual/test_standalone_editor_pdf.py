@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -117,9 +118,9 @@ for (const invalid of [
 
 
 @pytest.mark.parametrize("width,height", [(1366, 900), (390, 844)])
-@pytest.mark.parametrize("format_name", ["pdf", "png"])
+@pytest.mark.parametrize("format_name,canvas_case", [("pdf", "simple"), ("png", "simple"), ("pdf", "sinn")])
 def test_native_raster_export_real_chromium_download(
-    tmp_path: Path, width: int, height: int, format_name: str,
+    tmp_path: Path, width: int, height: int, format_name: str, canvas_case: str,
 ) -> None:
     if os.environ.get("CI") and sys.version_info[:2] != (3, 12):
         pytest.skip("Raster export is covered on the Python 3.12 CI lane")
@@ -153,7 +154,7 @@ const wait = async (predicate, label) => {
     if (blob.type === exportMime) exportBlob = blob;
     return originalCreate.call(URL, blob);
   };
-  const input = {
+  const input = __CANVAS__ || {
     nodes: [
       {id: "a", type: "text", x: 0, y: 0, width: 260, height: 100, text: "Start"},
       {id: "b", type: "text", x: 350, y: 150, width: 250, height: 100, text: "Ende"}
@@ -167,6 +168,26 @@ const wait = async (predicate, label) => {
     return !document.querySelector("#workspace").hidden
       && frame.contentDocument?.querySelector("#nativeDiagram");
   }, "native document did not load");
+  if (__CANVAS__) {
+    const doc = document.querySelector("#editorFrame").contentDocument;
+    await doc.fonts.ready;
+    const cards = [...doc.querySelectorAll('[data-canvas-type="text"]')];
+    if (cards.length !== 22) throw Error("Sinn cards missing");
+    const sizes = new Set();
+    for (const card of cards) {
+      if (card.dataset.textTruncated) throw Error("Sinn label truncated");
+      const rect = card.querySelector(":scope > rect").getBBox();
+      for (const label of card.querySelectorAll(":scope > text")) {
+        sizes.add(label.getAttribute("font-size"));
+        const box = label.getBBox();
+        if (box.x < rect.x - 1 || box.y < rect.y - 1
+            || box.x + box.width > rect.x + rect.width + 1
+            || box.y + box.height > rect.y + rect.height + 1)
+          throw Error("Sinn actual font exceeds card: " + label.textContent);
+      }
+    }
+    if (sizes.size !== 1) throw Error("Sinn font sizes diverge");
+  }
   const menu = document.querySelector(".workspace-export-menu");
   menu.open = true;
   const button = document.querySelector('[data-export="' + exportFormat + '"]');
@@ -213,6 +234,9 @@ const wait = async (predicate, label) => {
   document.documentElement.dataset.rasterExportError = String(error?.message || error);
 });
 """.replace("__FORMAT__", format_name)
+    fixture = Path(__file__).parents[1] / "fixtures" / "sinn.canvas"
+    canvas = json.loads(fixture.read_text(encoding="utf-8")) if canvas_case == "sinn" else None
+    probe_js = probe_js.replace("__CANVAS__", json.dumps(canvas, ensure_ascii=True))
     (output / "raster-export-smoke.js").write_text(probe_js, encoding="utf-8")
     index_path = output / "index.html"
     markup = index_path.read_text(encoding="utf-8")
