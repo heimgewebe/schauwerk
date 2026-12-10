@@ -440,7 +440,7 @@ def test_canvas_auto_font_grows_large_text_nodes_without_repositioning(explicit)
             {"id": "large", "type": "text", "x": -60, "y": 100,
              "width": 300, "height": 140, "text": "Start"},
             {"id": "small", "type": "text", "x": 450, "y": 100,
-             "width": 100, "height": 36, "text": "A"},
+             "width": 100, "height": 36, "text": "Übung"},
         ],
         "edges": [],
         "schauwerk": {"fontSize": "auto"},
@@ -453,7 +453,12 @@ def test_canvas_auto_font_grows_large_text_nodes_without_repositioning(explicit)
     large = root.find(f".//{SVG_NS}g[@data-source-id='large']")
     small = root.find(f".//{SVG_NS}g[@data-source-id='small']")
     assert large.find(f"{SVG_NS}text").get("font-size") == "24"
-    assert 12 <= int(small.find(f"{SVG_NS}text").get("font-size")) < 24
+    small_label = small.find(f"{SVG_NS}text")
+    assert small_label.text == "Übung"
+    assert small_label.get("font-size") == "19"
+    # The 36px card previously placed a 19px label just 5px above its edge.
+    assert 100 + 19 <= int(small_label.get("y")) <= 100 + 36 - 9
+    assert large.find(f"{SVG_NS}text").get("y") == str(100 + 24 + 12)
     for group, original in ((large, canvas["nodes"][0]), (small, canvas["nodes"][1])):
         assert group.get("data-text-truncated") is None
         rect = group.find(f"{SVG_NS}rect")
