@@ -16287,11 +16287,18 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             f'stroke-width="1.8"{dash}/>'
         )
         text_x = x + 14
+        text_y = y
+        if auto_canvas_font and node_type == "text" and text_layout.lines:
+            # Use some of the top inset when the last line's descenders approach
+            # the card stroke. Keep the chosen size and all line gaps intact.
+            bottom_space = height - text_layout.lines[-1][1]
+            descender_clearance = (text_layout.size + 2) // 3 + 2
+            text_y -= max(0, descender_clearance - bottom_space)
         for line_index, (line, baseline_offset) in enumerate(text_layout.lines):
             weight = "700" if line_index == 0 or node_type == "group" else "500"
             lines.append(
                 f'<text data-node-label="true" x="{text_x}" '
-                f'y="{y + baseline_offset}" font-family="Inter, sans-serif" '
+                f'y="{text_y + baseline_offset}" font-family="Inter, sans-serif" '
                 f'font-size="{text_layout.size}" font-weight="{weight}" fill="#172033" '
                 f'clip-path="url(#{label_clip_id})">{_canvas_xml(line)}</text>'
             )
