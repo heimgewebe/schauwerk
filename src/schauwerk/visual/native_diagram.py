@@ -30,6 +30,8 @@ from .native_canvas_smart_router import route_edge as _canvas_smart_route_edge
 from .native_document import (
     CANVAS_DEFAULT_FONT_SIZE,
     CANVAS_FONT_SIZES,
+    MAX_NATIVE_ABS_COORDINATE,
+    MAX_NATIVE_DIMENSION,
     NATIVE_DOCUMENT_SCHEMA,
     NativeDocumentError,
     assert_canvas_resource_budget,
@@ -15991,8 +15993,8 @@ def _canvas_expand_axis(
 
 def _canvas_coherent_geometry(
     nodes: list[Mapping[str, Any]], size: int,
-) -> list[Mapping[str, Any]]:
-    """Derive presentation geometry without changing explicit source coordinates."""
+) -> list[Mapping[str, Any]] | None:
+    """Derive valid presentation geometry without changing explicit source coordinates."""
     peers = [
         (node, _canvas_plain_markdown(str(node.get("label", ""))))
         for node in nodes if node["type"] == "text"
@@ -16023,10 +16025,16 @@ def _canvas_coherent_geometry(
         key = (int(node["width"]), int(node["height"]))
         x = int(node["x"])
         actual_width = mapped(x + key[0], x_growth) - mapped(x, x_growth)
+        # Size against the existing renderer budget, not an arbitrary 64-line
+        # prefix. Allow the full line/paragraph baseline progression.
         layout = _canvas_text_layout(
-            label, actual_width - 28, 4096,
-            max_lines=64, max_bytes=16384, preferred_size=size, fixed_size=True,
+            label, actual_width - 28,
+            _CANVAS_MAX_NODE_TEXT_LINES * (size + 4 + max(6, size // 2)) + size + 12 + clearance,
+            max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
+            preferred_size=size, fixed_size=True,
         )
+        if layout.truncated:
+            return None
         needed = layout.lines[-1][1] + clearance if layout.lines else 0
         heights[key] = max(heights.get(key, key[1]), needed)
     y_growth = _canvas_expand_axis([
@@ -16040,13 +16048,16 @@ def _canvas_coherent_geometry(
         left, top = mapped(x, x_growth), mapped(y, y_growth)
         right = mapped(x + int(node["width"]), x_growth)
         bottom = mapped(y + int(node["height"]), y_growth)
+        if (abs(left) > MAX_NATIVE_ABS_COORDINATE or abs(top) > MAX_NATIVE_ABS_COORDINATE
+                or right - left > MAX_NATIVE_DIMENSION or bottom - top > MAX_NATIVE_DIMENSION):
+            return None
         result.append(dict(node, x=left, y=top, width=right-left, height=bottom-top))
     return result
 
 
 def _canvas_shared_typography(
     nodes: list[Mapping[str, Any]], preference: int | str,
-) -> tuple[int, list[Mapping[str, Any]]]:
+) -> tuple[int, list[Mapping[str, Any]]] | None:
     """Select one physical-scale-aware font for an ordinary role-free Canvas."""
     def extent(items: list[Mapping[str, Any]], axis: str, dimension: str) -> int:
         return (max(int(n[axis]) + int(n[dimension]) for n in items)
@@ -16065,24 +16076,27 @@ def _canvas_shared_typography(
             not _canvas_text_layout(
                 _canvas_plain_markdown(str(node.get("label", ""))),
                 int(node["width"]) - 28, int(node["height"]),
-                max_lines=64, max_bytes=16384, preferred_size=size, fixed_size=True,
+                max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
+                preferred_size=size, fixed_size=True,
             ).truncated
             for node in nodes if node["type"] == "text"
         ):
             return size, nodes
 
     best_score = -1.0
-    best_size, best_nodes = CANVAS_DEFAULT_FONT_SIZE, nodes
+    best = None
     for size in candidates:
         geometry = _canvas_coherent_geometry(nodes, size)
+        if geometry is None:
+            continue
         # Compare effective text size when the entire diagram is fitted to the
         # same page or screen, not font size in SVG units alone.
         scale_cost = max(1.0, extent(geometry, "x", "width") / max(1, width),
                          extent(geometry, "y", "height") / max(1, height))
         score = size / scale_cost
         if score > best_score:
-            best_score, best_size, best_nodes = score, size, geometry
-    return best_size, best_nodes
+            best_score, best = score, (size, geometry)
+    return best
 
 
 def render_native_editing_document(document: Mapping[str, Any]) -> str:
@@ -16126,7 +16140,12 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
     original_nodes = nodes
     shared_size = node_font_size
     if coherent:
-        shared_size, nodes = _canvas_shared_typography(nodes, node_font_preference)
+        shared = _canvas_shared_typography(nodes, node_font_preference)
+        if shared is None:
+            # Keep the bounded existing path for exceptional, non-materializable geometry.
+            coherent = False
+        else:
+            shared_size, nodes = shared
     node_by_id = {str(node["id"]): node for node in nodes}
     edge_font_size = node_font_size - 2
     smart_routing = (

@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+import xml.etree.ElementTree as ET
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 from urllib.request import urlopen
 
 import pytest
 
 from schauwerk.resources.native_viewer.assets import ASSETS
+from schauwerk.visual.native_diagram import render_native_editing_document
 from schauwerk.visual.native_document import (
     MAX_NATIVE_ABS_COORDINATE,
     json_canvas_to_editing_document,
@@ -62,6 +66,7 @@ window.setInterval(() => {
   for (const key of [
     "canvasBrowserRegression",
     "canvasBrowserRegressionError",
+    "canvasDragGeometry",
     "limitBrowserRegression",
     "limitBrowserRegressionError",
     "emptyCanvasBrowserRegression",
@@ -1023,6 +1028,135 @@ try {
     assert 'data-canvas-browser-regression="pass"' in completed.stdout, completed.stdout
     assert 'data-canvas-browser-regression="fail"' not in completed.stdout, completed.stdout
 
+
+
+
+def test_adaptive_canvas_drag_reopens_at_the_visible_geometry(tmp_path: Path) -> None:
+    """A deliberate layout edit saves the visible boxes, not stale source offsets."""
+    chrome = _chrome()
+    if chrome is None:
+        _skip_or_fail_browser("Google Chrome unavailable for adaptive drag regression")
+        raise AssertionError("unreachable")
+    source = {
+        "nodes": [
+            {"id": "a", "type": "text", "x": 0, "y": 0, "width": 150, "height": 45,
+             "text": "Kurz"},
+            {"id": "b", "type": "text", "x": 0, "y": 55, "width": 150, "height": 45,
+             "text": "Ein ausführlicher Gedanke mit mehreren Wörtern und Zeilen."},
+        ],
+        "edges": [{"id": "e", "fromNode": "a", "fromSide": "bottom",
+                   "toNode": "b", "toSide": "top"}],
+        "schauwerk": {"fontSize": 20},
+    }
+    output = tmp_path / "adaptive-drag"
+    build_native_viewer(json_canvas_to_editing_document(source), output)
+    index = output / "index.html"
+    probe = r"""
+<script>
+Element.prototype.setPointerCapture = function () {};
+Element.prototype.releasePointerCapture = function () {};
+const changes = [];
+window.addEventListener("message", event => {
+  if (event.data?.event === "native-document-change") changes.push(event.data);
+});
+</script>
+<script type="module" src="app.js"></script>
+<script type="module">
+const wait = async (test, label) => {
+  for (let i = 0; i < 160; i++) {
+    if (test()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw Error(label);
+};
+const pointer = (target, type, x, y) => target.dispatchEvent(new PointerEvent(type, {
+  bubbles: true, pointerId: 31, pointerType: "touch", clientX: x, clientY: y,
+  button: 0, buttons: type === "pointerup" ? 0 : 1, isPrimary: true,
+}));
+try {
+  const svg = document.querySelector("#nativeDiagram");
+  const viewport = document.querySelector("#nativeViewport");
+  const canvas = document.querySelector("#nativeCanvas");
+  const node = svg.querySelector('[data-source-id="b"][data-source-kind="node"]');
+  document.querySelector("#fitView").click();
+  document.querySelector("#resetLayout").click();
+  await wait(() => changes.length && canvas.style.transform, "startup state missing");
+  if (changes.at(-1).canvas.nodes[1].y !== 55)
+    throw Error("automatic presentation overwrote source on startup");
+  if (svg.dataset.canvasGeometry !== "adaptive") throw Error("missing derived layout");
+  const bounds = node.getBoundingClientRect();
+  const x = (bounds.left + bounds.right) / 2, y = (bounds.top + bounds.bottom) / 2;
+  const scale = new DOMMatrixReadOnly(getComputedStyle(canvas).transform).a;
+  changes.length = 0;
+  pointer(node, "pointerdown", x, y);
+  pointer(viewport, "pointermove", x, y - 20 * scale);
+  pointer(viewport, "pointerup", x, y - 20 * scale);
+  await wait(() => changes.length, "drag state missing");
+  const visible = [...svg.querySelectorAll('[data-canvas-type="text"]')].map(card => {
+    const rect = card.querySelector(":scope > rect");
+    const matrix = card.transform.baseVal.consolidate()?.matrix;
+    return {
+      id: card.dataset.sourceId,
+      x: Math.round(Number(rect.getAttribute("x")) + (matrix?.e || 0)),
+      y: Math.round(Number(rect.getAttribute("y")) + (matrix?.f || 0)),
+      width: Number(rect.getAttribute("width")),
+      height: Number(rect.getAttribute("height")),
+    };
+  });
+  const saved = changes.at(-1).canvas;
+  for (const box of visible) {
+    const item = saved.nodes.find(node => node.id === box.id);
+    for (const key of ["x", "y", "width", "height"])
+      if (item[key] !== box[key]) throw Error("saved layout differs at " + box.id + "." + key);
+  }
+  document.documentElement.dataset.canvasDragGeometry =
+    encodeURIComponent(JSON.stringify({saved, visible}));
+  document.documentElement.dataset.canvasBrowserRegression = "pass";
+} catch (error) {
+  document.documentElement.dataset.canvasBrowserRegression = "fail";
+  document.documentElement.dataset.canvasBrowserRegressionError = String(error);
+}
+</script>
+"""
+    markup = index.read_text(encoding="utf-8")
+    index.write_text(
+        markup.replace('<script type="module" src="app.js"></script>', probe),
+        encoding="utf-8",
+    )
+    _write_document_probe_host(output, full_viewport=True)
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(output))
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        completed = subprocess.run(
+            [chrome, "--headless=new", "--window-size=1280,900",
+             f"--user-data-dir={tmp_path / 'chrome'}", "--no-first-run",
+             "--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox",
+             "--run-all-compositor-stages-before-draw", "--virtual-time-budget=12000",
+             "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/host.html"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert 'data-canvas-browser-regression="pass"' in completed.stdout, completed.stdout
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    result = re.search(r'data-canvas-drag-geometry="([^"]+)"', completed.stdout)
+    assert result is not None
+    data = json.loads(unquote(result.group(1)))
+    # Reopen the actual saved JSON Canvas through the authoritative renderer.
+    reopened = render_native_editing_document(json_canvas_to_editing_document(data["saved"]))
+    root = ET.fromstring(reopened)
+    ns = "{http://www.w3.org/2000/svg}"
+    for box in data["visible"]:
+        card = root.find(f".//{ns}g[@data-source-id='{box['id']}']")
+        assert card is not None
+        rect = card.find(ns + "rect")
+        assert rect is not None
+        assert all(int(rect.get(key)) == box[key] for key in ("x", "y", "width", "height"))
 
 
 def test_native_canvas_browser_clamps_dragged_coordinates_to_document_budget(

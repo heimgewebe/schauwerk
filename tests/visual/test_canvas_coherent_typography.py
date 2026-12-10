@@ -117,3 +117,24 @@ def test_long_peer_expands_instead_of_shrinking_and_reroutes():
     path = root.find(f".//{SVG}g[@data-source-id='e']/{SVG}path")
     assert path is not None
     assert path.get("d").startswith(f"M {a[0] + a[2] / 2:.1f} {a[1] + a[3]:.1f}")
+
+
+@pytest.mark.parametrize("size", ["auto", 20, 24])
+def test_shared_typography_measures_more_than_64_lines(size):
+    canvas = {
+        "nodes": [
+            {"id": "long", "type": "text", "x": 0, "y": 0, "width": 100,
+             "height": 2000, "text": "\n".join(["Line"] * 100)},
+            {"id": "peer", "type": "text", "x": 200, "y": 0, "width": 100,
+             "height": 2000, "text": "peer"},
+        ],
+        "edges": [],
+        "schauwerk": {"fontSize": size},
+    }
+    cards = _cards(_render(canvas))
+    assert len(_sizes(cards)) == 1
+    if isinstance(size, int):
+        assert _sizes(cards) == {size}
+    assert cards["long"].get("data-text-truncated") is None
+    assert [t.text for t in cards["long"].findall(SVG + "text")] == ["Line"] * 100
+    assert _box(cards["long"])[3] == _box(cards["peer"])[3]

@@ -25,6 +25,7 @@ __all__ = [
     "assert_canvas_resource_budget",
     "canvas_quality_budget_exceeded",
     "MAX_NATIVE_ABS_COORDINATE",
+    "MAX_NATIVE_DIMENSION",
     "NativeDocumentError",
     "editing_document_to_json_canvas",
     "json_canvas_to_editing_document",
@@ -49,7 +50,7 @@ _ALLOWED_NODE_TYPES: Final = frozenset({"text", "file", "link", "group"})
 _ALLOWED_SIDES: Final = frozenset({"top", "right", "bottom", "left"})
 _ALLOWED_ENDS: Final = frozenset({"none", "arrow"})
 MAX_NATIVE_ABS_COORDINATE: Final = 10_000_000
-_MAX_DIMENSION: Final = 1_000_000
+MAX_NATIVE_DIMENSION: Final = 1_000_000
 _MAX_JAVASCRIPT_SAFE_INTEGER: Final = (1 << 53) - 1
 
 
@@ -120,8 +121,8 @@ def _geometry_integer(value: Any, *, field: str) -> int:
 
 def _dimension(value: Any, *, field: str) -> int:
     parsed = _integer(value, field=field)
-    if parsed <= 0 or parsed > _MAX_DIMENSION:
-        raise NativeDocumentError(f"{field} must be between 1 and {_MAX_DIMENSION}")
+    if parsed <= 0 or parsed > MAX_NATIVE_DIMENSION:
+        raise NativeDocumentError(f"{field} must be between 1 and {MAX_NATIVE_DIMENSION}")
     return parsed
 
 
