@@ -452,18 +452,18 @@ def test_canvas_auto_font_keeps_peers_equal_and_source_geometry(explicit) -> Non
     root = ET.fromstring(render_native_editing_document(document))
     large = root.find(f".//{SVG_NS}g[@data-source-id='large']")
     small = root.find(f".//{SVG_NS}g[@data-source-id='small']")
-    assert large.find(f"{SVG_NS}text").get("font-size") == "24"
+    large_label = large.find(f"{SVG_NS}text")
     small_label = small.find(f"{SVG_NS}text")
     assert small_label.text == "Übung"
-    assert small_label.get("font-size") == "24"
-    # Expand derived geometry instead of shrinking the peer font.
+    assert large_label.get("font-size") == small_label.get("font-size")
+    size = int(small_label.get("font-size"))
+    assert size in {16, 18, 20, 24}
+    # The common automatic size must fit the manual geometry before expansion.
     small_rect = small.find(f"{SVG_NS}rect")
-    assert int(small_rect.get("height")) > 36
     assert int(small_label.get("y")) <= (
-        int(small_rect.get("y")) + int(small_rect.get("height")) - 10
+        int(small_rect.get("y")) + int(small_rect.get("height")) - (size + 2) // 3 - 2
     )
-    assert large.find(f"{SVG_NS}text").get("y") == str(100 + 24 + 12)
-    assert root.get("data-canvas-geometry") == "adaptive"
+    assert large_label.get("y") == str(100 + size + 12)
     for group, original in ((large, canvas["nodes"][0]), (small, canvas["nodes"][1])):
         assert group.get("data-text-truncated") is None
         rect = group.find(f"{SVG_NS}rect")

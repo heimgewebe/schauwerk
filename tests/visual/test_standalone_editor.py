@@ -2674,8 +2674,22 @@ def test_native_json_canvas_endpoint_keeps_dense_source_text_visible(tmp_path: P
         assert "Apostrophes" in diagram_svg
         assert "🙂" in diagram_svg
         assert 'data-text-truncated="true"' not in diagram_svg
-        assert 'x="20" y="40" width="280" height="180"' in diagram_svg
-        assert 'x="800" y="330" width="200" height="170"' in diagram_svg
+        rendered = ET.fromstring(diagram_svg)
+        svg_ns = "{http://www.w3.org/2000/svg}"
+        adaptive = rendered.get("data-canvas-geometry") == "adaptive"
+        sizes = set()
+        for original in source["nodes"]:
+            group = rendered.find(f".//{svg_ns}g[@data-source-id='{original['id']}']")
+            assert group is not None
+            rect = group.find(f"{svg_ns}rect")
+            assert rect is not None
+            assert int(rect.get("width")) >= original["width"]
+            assert int(rect.get("height")) >= original["height"]
+            if not adaptive:
+                for key in ("x", "y", "width", "height"):
+                    assert int(rect.get(key)) == original[key]
+            sizes.update(text.get("font-size") for text in group.findall(f"{svg_ns}text"))
+        assert len(sizes) == 1
 
         document_url = body["url"].replace("index.html", "document.json")
         connection.request("GET", document_url)

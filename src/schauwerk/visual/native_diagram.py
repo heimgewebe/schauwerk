@@ -16057,6 +16057,20 @@ def _canvas_shared_typography(
         sorted(size for size in CANVAS_FONT_SIZES if size >= CANVAS_DEFAULT_FONT_SIZE)
         if preference == "auto" else [int(preference)]
     )
+    # A manually positioned layout is valuable in its own right. First find
+    # the largest common size that displays every label in the existing boxes.
+    # Only use derived reflow when even the common baseline cannot fit.
+    for size in reversed(candidates):
+        if all(
+            not _canvas_text_layout(
+                _canvas_plain_markdown(str(node.get("label", ""))),
+                int(node["width"]) - 28, int(node["height"]),
+                max_lines=64, max_bytes=16384, preferred_size=size, fixed_size=True,
+            ).truncated
+            for node in nodes if node["type"] == "text"
+        ):
+            return size, nodes
+
     best_score = -1.0
     best_size, best_nodes = CANVAS_DEFAULT_FONT_SIZE, nodes
     for size in candidates:
