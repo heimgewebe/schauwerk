@@ -1456,8 +1456,9 @@ function boundedDocumentOffset(sourceId, x, y) {
   );
   if (!sourceNode) return { x: 0, y: 0 };
   const limit = editingLimits.max_abs_coordinate;
-  const baseX = Number(sourceNode.x);
-  const baseY = Number(sourceNode.y);
+  const base = canvasBaseGeometry(sourceNode);
+  const baseX = base.x;
+  const baseY = base.y;
   return {
     x: Math.max(-limit - baseX, Math.min(limit - baseX, x)),
     y: Math.max(-limit - baseY, Math.min(limit - baseY, y)),
@@ -1482,11 +1483,29 @@ function boundedDocumentState(document) {
   return bounded;
 }
 
-function documentSnapshot() {
+function canvasBaseGeometry(node) {
+  // Read the same base rectangle used by the renderer and live routing.
+  const rect = svg.dataset.canvasGeometry === "adaptive"
+    ? nodes.get(String(node.id))?.querySelector(":scope > rect") : null;
+  return Object.fromEntries(["x", "y", "width", "height"].map(key =>
+    [key, Number(rect ? rect.getAttribute(key) : node[key])]));
+}
+
+function documentSnapshot({ materializeGeometry = false } = {}) {
   if (!documentMode) return null;
   const snapshot = cloneJson(sourceModel);
+  // Import, observation, fit and ordinary text/font changes are not layout
+  // edits. Once a user moves a card (or inserts one at view coordinates),
+  // persist the entire visible layout so a second expansion cannot move it.
+  const hasMove = snapshot.nodes.some(node => {
+    const offset = nodeOffset(overrides, String(node.id), documentOffsetBudget);
+    return offset.x !== 0 || offset.y !== 0;
+  });
+  const materialize = svg.dataset.canvasGeometry === "adaptive"
+    && (materializeGeometry || hasMove);
   for (const node of snapshot.nodes) {
     const offset = nodeOffset(overrides, String(node.id), documentOffsetBudget);
+    if (materialize) Object.assign(node, canvasBaseGeometry(node));
     node.x = Math.round(Number(node.x) + offset.x);
     node.y = Math.round(Number(node.y) + offset.y);
   }
@@ -1826,11 +1845,11 @@ function resetEdgeLabel(edgeState) {
 function nodeModelsAtLiveCoordinates() {
   return sourceModel.nodes.map(node => {
     const delta = nodeOffset(overrides, String(node.id), documentOffsetBudget);
+    const base = canvasBaseGeometry(node);
     return {
       id: String(node.id), type: String(node.type),
-      x: Math.round(Number(node.x) + delta.x),
-      y: Math.round(Number(node.y) + delta.y),
-      width: Number(node.width), height: Number(node.height),
+      x: Math.round(base.x + delta.x), y: Math.round(base.y + delta.y),
+      width: base.width, height: base.height,
     };
   });
 }
@@ -4548,7 +4567,7 @@ if (documentEditorHosted) {
   updateDocumentToolbarState();
   addNodeButton?.addEventListener("click", () => {
     if (observationMode) return;
-    const document = documentSnapshot();
+    const document = documentSnapshot({ materializeGeometry: true });
     if (!documentMutationWithinProductLimits(document, { addNodes: 1 })) return;
     const id = uniqueId("node_", [...document.nodes, ...document.edges]);
     const box = svg.viewBox.baseVal;

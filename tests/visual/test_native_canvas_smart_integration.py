@@ -1006,7 +1006,9 @@ def _crossing_demo_nodes() -> list[dict]:
               ("c", -44, 192, 105, 70), ("d", 374, 279, 105, 70),
               ("obstacle", 205, 115, 65, 55))
     return [
-        {"id": name, "type": "text", "text": name,
+        # Keep this recorded routing geometry independent of text reflow:
+        # the narrow obstacle is deliberately a one-character marker.
+        {"id": name, "type": "text", "text": "X" if name == "obstacle" else name,
          "x": x, "y": y, "width": width, "height": height}
         for name, x, y, width, height in coords
     ]

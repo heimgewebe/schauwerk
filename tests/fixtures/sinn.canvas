@@ -1,0 +1,466 @@
+{
+  "nodes": [
+    {
+      "id": "5959dbdb14d7255a",
+      "type": "group",
+      "x": 0,
+      "y": 0,
+      "width": 580,
+      "height": 416,
+      "label": "01 · Bedeutung und Verstehen",
+      "color": "5"
+    },
+    {
+      "id": "ce8a1fce7a885d6b",
+      "type": "group",
+      "x": 1040,
+      "y": 0,
+      "width": 580,
+      "height": 416,
+      "label": "02 · Werte und Handeln",
+      "color": "3"
+    },
+    {
+      "id": "016155a0237e7a26",
+      "type": "group",
+      "x": 0,
+      "y": 470,
+      "width": 580,
+      "height": 416,
+      "label": "03 · Beziehung und Welt",
+      "color": "4"
+    },
+    {
+      "id": "fc01d84cf9be59f8",
+      "type": "group",
+      "x": 1040,
+      "y": 470,
+      "width": 580,
+      "height": 416,
+      "label": "04 · Existenz und Freiheit",
+      "color": "6"
+    },
+    {
+      "id": "58cbaff8bd375ba2",
+      "type": "group",
+      "x": 310,
+      "y": 970,
+      "width": 1000,
+      "height": 212,
+      "label": "05 · Sinnkrise und Neuorientierung",
+      "color": "2"
+    },
+    {
+      "id": "28e16ce0dd83bdc0",
+      "type": "text",
+      "x": 650,
+      "y": 337,
+      "width": 320,
+      "height": 192,
+      "text": "SINN\n\nWas lässt etwas verständlich, bedeutsam oder lebenswert werden?",
+      "color": "3"
+    },
+    {
+      "id": "db037f73b7296922",
+      "type": "text",
+      "x": 650,
+      "y": 92,
+      "width": 320,
+      "height": 148,
+      "text": "Sinn ist nicht bloß Nutzen, Erfolg oder Glück. Auch Schmerz und Mühe können als sinnvoll erlebt werden."
+    },
+    {
+      "id": "95febf5dad20d5f6",
+      "type": "text",
+      "x": 310,
+      "y": 141,
+      "width": 246,
+      "height": 144,
+      "text": "VERSTEHEN\n\nWie fügt sich das Erlebte zu einem Zusammenhang?",
+      "color": "5"
+    },
+    {
+      "id": "83c5ba35b944b1ee",
+      "type": "text",
+      "x": 24,
+      "y": 46,
+      "width": 246,
+      "height": 106,
+      "text": "Wahrnehmung\nWas nehme ich überhaupt als bedeutsam wahr?"
+    },
+    {
+      "id": "1a3075761663413f",
+      "type": "text",
+      "x": 24,
+      "y": 164,
+      "width": 246,
+      "height": 106,
+      "text": "Kohärenz\nWie hängen Erfahrungen und Ereignisse zusammen?"
+    },
+    {
+      "id": "9e23cb694d629985",
+      "type": "text",
+      "x": 24,
+      "y": 282,
+      "width": 246,
+      "height": 106,
+      "text": "Deutung\nWelche Geschichte erzähle ich über mein Leben?"
+    },
+    {
+      "id": "884cdeca09fa9405",
+      "type": "text",
+      "x": 1064,
+      "y": 141,
+      "width": 246,
+      "height": 144,
+      "text": "AUSRICHTUNG\n\nWofür lohnt es sich, zu handeln?",
+      "color": "3"
+    },
+    {
+      "id": "1de1777555a63e17",
+      "type": "text",
+      "x": 1350,
+      "y": 46,
+      "width": 246,
+      "height": 106,
+      "text": "Werte\nWas ist mir wichtig – auch ohne Belohnung?"
+    },
+    {
+      "id": "70b430339ffc7418",
+      "type": "text",
+      "x": 1350,
+      "y": 164,
+      "width": 246,
+      "height": 106,
+      "text": "Ziele\nWorauf richte ich Zeit und Kraft?"
+    },
+    {
+      "id": "18ced0ccaad1fb01",
+      "type": "text",
+      "x": 1350,
+      "y": 282,
+      "width": 246,
+      "height": 106,
+      "text": "Integrität\nEntspricht mein Handeln meinen Werten?"
+    },
+    {
+      "id": "124cb624b21695ed",
+      "type": "text",
+      "x": 310,
+      "y": 611,
+      "width": 246,
+      "height": 144,
+      "text": "VERBUNDENHEIT\n\nWas verbindet mich mit etwas, das über mich hinausgeht?",
+      "color": "4"
+    },
+    {
+      "id": "d2995d4a89651325",
+      "type": "text",
+      "x": 24,
+      "y": 516,
+      "width": 246,
+      "height": 106,
+      "text": "Zugehörigkeit\nWo erlebe ich Vertrauen und Anerkennung?"
+    },
+    {
+      "id": "5341e5a85a7b1a44",
+      "type": "text",
+      "x": 24,
+      "y": 634,
+      "width": 246,
+      "height": 106,
+      "text": "Resonanz\nWas berührt mich, und worauf kann ich antworten?"
+    },
+    {
+      "id": "168dc4a17a3bfcde",
+      "type": "text",
+      "x": 24,
+      "y": 752,
+      "width": 246,
+      "height": 106,
+      "text": "Beitrag\nFür wen oder was macht mein Handeln einen Unterschied?"
+    },
+    {
+      "id": "b6158d90697d2210",
+      "type": "text",
+      "x": 1064,
+      "y": 611,
+      "width": 246,
+      "height": 144,
+      "text": "EXISTENZ\n\nIst Sinn vorgegeben, zu entdecken oder zu gestalten?",
+      "color": "6"
+    },
+    {
+      "id": "f3dd7926ae4cee7d",
+      "type": "text",
+      "x": 1350,
+      "y": 516,
+      "width": 246,
+      "height": 106,
+      "text": "Vorgefunden\nReligion, Tradition und Weltbilder bieten Deutungsrahmen."
+    },
+    {
+      "id": "727290d8b4952d70",
+      "type": "text",
+      "x": 1350,
+      "y": 634,
+      "width": 246,
+      "height": 106,
+      "text": "Entdeckt\nSituationen, Begegnungen und Aufgaben eröffnen Möglichkeiten."
+    },
+    {
+      "id": "74c9f37c26cb5d5c",
+      "type": "text",
+      "x": 1350,
+      "y": 752,
+      "width": 246,
+      "height": 106,
+      "text": "Gestaltet\nDurch Entscheidungen und Verantwortung gebe ich meinem Leben Richtung."
+    },
+    {
+      "id": "4601b573d6b67ac9",
+      "type": "text",
+      "x": 650,
+      "y": 666,
+      "width": 320,
+      "height": 164,
+      "text": "Endlichkeit\nBegrenzte Zeit, Verlust und Zufall stellen Sinn infrage – und können ihm Gewicht geben."
+    },
+    {
+      "id": "3dca79a20ab3fb97",
+      "type": "text",
+      "x": 334,
+      "y": 1028,
+      "width": 286,
+      "height": 128,
+      "text": "BRUCH\nGewohnte Deutungen oder Ziele tragen nicht mehr.",
+      "color": "1"
+    },
+    {
+      "id": "90cbca921020609e",
+      "type": "text",
+      "x": 667,
+      "y": 1028,
+      "width": 286,
+      "height": 128,
+      "text": "PRÜFUNG\nWas trägt wirklich? Wem nützt oder schadet mein Sinnentwurf?"
+    },
+    {
+      "id": "70b7e8045400f061",
+      "type": "text",
+      "x": 1000,
+      "y": 1028,
+      "width": 286,
+      "height": 128,
+      "text": "NEUORIENTIERUNG\nNeue Beziehungen, Deutungen und Handlungen erproben.",
+      "color": "4"
+    }
+  ],
+  "edges": [
+    {
+      "id": "670a7de935cd6271",
+      "fromNode": "83c5ba35b944b1ee",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "95febf5dad20d5f6",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "5"
+    },
+    {
+      "id": "86595970f5d10b5d",
+      "fromNode": "1a3075761663413f",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "95febf5dad20d5f6",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "5"
+    },
+    {
+      "id": "52a094b3df34aeaf",
+      "fromNode": "9e23cb694d629985",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "95febf5dad20d5f6",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "5"
+    },
+    {
+      "id": "89c5a4daeb5e6251",
+      "fromNode": "95febf5dad20d5f6",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "28e16ce0dd83bdc0",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "5"
+    },
+    {
+      "id": "f25e17ecba805ca1",
+      "fromNode": "1de1777555a63e17",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "884cdeca09fa9405",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "3"
+    },
+    {
+      "id": "6c62cb3e0a6d6220",
+      "fromNode": "70b430339ffc7418",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "884cdeca09fa9405",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "3"
+    },
+    {
+      "id": "25696cf849c722e0",
+      "fromNode": "18ced0ccaad1fb01",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "884cdeca09fa9405",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "3"
+    },
+    {
+      "id": "31f43448ca9e9e54",
+      "fromNode": "884cdeca09fa9405",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "28e16ce0dd83bdc0",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "3"
+    },
+    {
+      "id": "1a062c1b303781f6",
+      "fromNode": "d2995d4a89651325",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "124cb624b21695ed",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "4"
+    },
+    {
+      "id": "48eb1e3e8791afcd",
+      "fromNode": "5341e5a85a7b1a44",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "124cb624b21695ed",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "4"
+    },
+    {
+      "id": "6a9949f36c57c6ce",
+      "fromNode": "168dc4a17a3bfcde",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "124cb624b21695ed",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "4"
+    },
+    {
+      "id": "a4d57a8297b90647",
+      "fromNode": "124cb624b21695ed",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "28e16ce0dd83bdc0",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "4"
+    },
+    {
+      "id": "75c53afa74b273f4",
+      "fromNode": "f3dd7926ae4cee7d",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "b6158d90697d2210",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "6"
+    },
+    {
+      "id": "44a0288bb30addd1",
+      "fromNode": "727290d8b4952d70",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "b6158d90697d2210",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "6"
+    },
+    {
+      "id": "b501b2c7d363b2ec",
+      "fromNode": "74c9f37c26cb5d5c",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "b6158d90697d2210",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "6"
+    },
+    {
+      "id": "a32e672db6fc656d",
+      "fromNode": "b6158d90697d2210",
+      "fromSide": "left",
+      "fromEnd": "none",
+      "toNode": "28e16ce0dd83bdc0",
+      "toSide": "right",
+      "toEnd": "none",
+      "color": "6"
+    },
+    {
+      "id": "77424e628fbdf9f3",
+      "fromNode": "db037f73b7296922",
+      "fromSide": "bottom",
+      "fromEnd": "none",
+      "toNode": "28e16ce0dd83bdc0",
+      "toSide": "top",
+      "toEnd": "none"
+    },
+    {
+      "id": "330f20275a41086a",
+      "fromNode": "28e16ce0dd83bdc0",
+      "fromSide": "bottom",
+      "fromEnd": "none",
+      "toNode": "4601b573d6b67ac9",
+      "toSide": "top",
+      "toEnd": "none"
+    },
+    {
+      "id": "433e9092d647ee25",
+      "fromNode": "3dca79a20ab3fb97",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "90cbca921020609e",
+      "toSide": "left",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "fbcf7c54ce94de68",
+      "fromNode": "90cbca921020609e",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "70b7e8045400f061",
+      "toSide": "left",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "5c6052f0fbd3c5eb",
+      "fromNode": "4601b573d6b67ac9",
+      "fromSide": "bottom",
+      "fromEnd": "none",
+      "toNode": "90cbca921020609e",
+      "toSide": "top",
+      "toEnd": "none"
+    }
+  ]
+}

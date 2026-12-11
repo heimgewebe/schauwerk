@@ -30,6 +30,8 @@ from .native_canvas_smart_router import route_edge as _canvas_smart_route_edge
 from .native_document import (
     CANVAS_DEFAULT_FONT_SIZE,
     CANVAS_FONT_SIZES,
+    MAX_NATIVE_ABS_COORDINATE,
+    MAX_NATIVE_DIMENSION,
     NATIVE_DOCUMENT_SCHEMA,
     NativeDocumentError,
     assert_canvas_resource_budget,
@@ -15653,12 +15655,14 @@ def _canvas_text_layout(
     max_lines: int,
     max_bytes: int,
     preferred_size: int = CANVAS_DEFAULT_FONT_SIZE,
+    fixed_size: bool = False,
 ) -> _CanvasTextLayout:
     """Fit Canvas text to a preferred size inside unchanged explicit geometry."""
 
     max_width = max(1.0, float(width_px))
-    bottom_limit = max(1, height_px - 5)
-    min_size = 12
+    clearance = max(5, (preferred_size + 2) // 3 + 2) if fixed_size else 5
+    bottom_limit = max(1, height_px - clearance)
+    min_size = preferred_size if fixed_size else 12
 
     def truncation_marker_line() -> tuple[tuple[str, int], ...]:
         marker_y = min_size + 12
@@ -15719,7 +15723,8 @@ def _canvas_text_layout(
         )
 
     if (
-        preferred_size == CANVAS_DEFAULT_FONT_SIZE
+        not fixed_size
+        and preferred_size == CANVAS_DEFAULT_FONT_SIZE
         and not _canvas_has_extended_graphemes(value)
         and not any(_canvas_is_zero_advance_control(character) for character in value)
         and _canvas_collapse_inline_whitespace(value) == value
@@ -15972,6 +15977,128 @@ def _canvas_relocate_occluded_edge_labels(
 
 
 
+def _canvas_expand_axis(
+    intervals: Sequence[tuple[int, int, int]],
+) -> dict[int, int]:
+    """Insert space monotonically: disjoint intervals and containment survive."""
+    growth: dict[int, int] = {}
+    for start, end, required in sorted(intervals, key=lambda item: (item[1], item[0])):
+        available = end - start + sum(
+            delta for point, delta in growth.items() if start < point <= end
+        )
+        if required > available:
+            growth[end] = growth.get(end, 0) + required - available
+    return growth
+
+
+def _canvas_coherent_geometry(
+    nodes: list[Mapping[str, Any]], size: int,
+) -> list[Mapping[str, Any]] | None:
+    """Derive valid presentation geometry without changing explicit source coordinates."""
+    peers = [
+        (node, _canvas_plain_markdown(str(node.get("label", ""))))
+        for node in nodes if node["type"] == "text"
+    ]
+    widths: dict[tuple[int, int], int] = {}
+    heights: dict[tuple[int, int], int] = {}
+    for node, label in peers:
+        key = (int(node["width"]), int(node["height"]))
+        longest = max(
+            (_estimated_canvas_wrap_width(word, size=size) for word in label.split()),
+            default=0.0,
+        )
+        # Ordinary complete words should fit; exceptionally long tokens still
+        # use the existing grapheme-safe wrapping instead of widening indefinitely.
+        widths[key] = max(widths.get(key, key[0]), 28 + size * 2,
+                          min(440, math.ceil(longest) + 28))
+    x_growth = _canvas_expand_axis([
+        (int(node["x"]), int(node["x"]) + int(node["width"]),
+         widths[(int(node["width"]), int(node["height"]))])
+        for node, _ in peers
+    ])
+
+    def mapped(point: int, growth: Mapping[int, int]) -> int:
+        return point + sum(delta for at, delta in growth.items() if at <= point)
+
+    clearance = max(5, (size + 2) // 3 + 2)
+    for node, label in peers:
+        key = (int(node["width"]), int(node["height"]))
+        x = int(node["x"])
+        actual_width = mapped(x + key[0], x_growth) - mapped(x, x_growth)
+        # Size against the existing renderer budget, not an arbitrary 64-line
+        # prefix. Allow the full line/paragraph baseline progression.
+        layout = _canvas_text_layout(
+            label, actual_width - 28,
+            _CANVAS_MAX_NODE_TEXT_LINES * (size + 4 + max(6, size // 2)) + size + 12 + clearance,
+            max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
+            preferred_size=size, fixed_size=True,
+        )
+        if layout.truncated:
+            return None
+        needed = layout.lines[-1][1] + clearance if layout.lines else 0
+        heights[key] = max(heights.get(key, key[1]), needed)
+    y_growth = _canvas_expand_axis([
+        (int(node["y"]), int(node["y"]) + int(node["height"]),
+         heights[(int(node["width"]), int(node["height"]))])
+        for node, _ in peers
+    ])
+    result = []
+    for node in nodes:
+        x, y = int(node["x"]), int(node["y"])
+        left, top = mapped(x, x_growth), mapped(y, y_growth)
+        right = mapped(x + int(node["width"]), x_growth)
+        bottom = mapped(y + int(node["height"]), y_growth)
+        if (abs(left) > MAX_NATIVE_ABS_COORDINATE or abs(top) > MAX_NATIVE_ABS_COORDINATE
+                or right - left > MAX_NATIVE_DIMENSION or bottom - top > MAX_NATIVE_DIMENSION):
+            return None
+        result.append(dict(node, x=left, y=top, width=right-left, height=bottom-top))
+    return result
+
+
+def _canvas_shared_typography(
+    nodes: list[Mapping[str, Any]], preference: int | str,
+) -> tuple[int, list[Mapping[str, Any]]] | None:
+    """Select one physical-scale-aware font for an ordinary role-free Canvas."""
+    def extent(items: list[Mapping[str, Any]], axis: str, dimension: str) -> int:
+        return (max(int(n[axis]) + int(n[dimension]) for n in items)
+                - min(int(n[axis]) for n in items))
+
+    width, height = extent(nodes, "x", "width"), extent(nodes, "y", "height")
+    candidates = (
+        sorted(size for size in CANVAS_FONT_SIZES if size >= CANVAS_DEFAULT_FONT_SIZE)
+        if preference == "auto" else [int(preference)]
+    )
+    # A manually positioned layout is valuable in its own right. First find
+    # the largest common size that displays every label in the existing boxes.
+    # Only use derived reflow when even the common baseline cannot fit.
+    for size in reversed(candidates):
+        if all(
+            not _canvas_text_layout(
+                _canvas_plain_markdown(str(node.get("label", ""))),
+                int(node["width"]) - 28, int(node["height"]),
+                max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
+                preferred_size=size, fixed_size=True,
+            ).truncated
+            for node in nodes if node["type"] == "text"
+        ):
+            return size, nodes
+
+    best_score = -1.0
+    best = None
+    for size in candidates:
+        geometry = _canvas_coherent_geometry(nodes, size)
+        if geometry is None:
+            continue
+        # Compare effective text size when the entire diagram is fitted to the
+        # same page or screen, not font size in SVG units alone.
+        scale_cost = max(1.0, extent(geometry, "x", "width") / max(1, width),
+                         extent(geometry, "y", "height") / max(1, height))
+        score = size / scale_cost
+        if score > best_score:
+            best_score, best = score, (size, geometry)
+    return best
+
+
 def render_native_editing_document(document: Mapping[str, Any]) -> str:
     """Render one explicit-geometry document using the native editor SVG contract."""
 
@@ -15986,7 +16113,6 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
 
     assert_canvas_resource_budget(document)
     basic_quality = canvas_quality_budget_exceeded(nodes, edges)
-    node_by_id = {str(node["id"]): node for node in nodes}
     source_canvas = document.get("source")
     routing_options = (
         source_canvas.get("schauwerk", {})
@@ -16001,6 +16127,26 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
     node_font_size = CANVAS_DEFAULT_FONT_SIZE if auto_canvas_font else node_font_preference
     if type(node_font_size) is not int or node_font_size not in CANVAS_FONT_SIZES:
         raise NativeDocumentError("invalid Canvas font size")
+    # JSON Canvas does not encode semantic rank. Do not infer it from colour,
+    # degree or geometry; use one text size for peers. Keep the existing
+    # bounded path for exceptional resources and the single-card case.
+    text_labels = [str(n.get("label", "")) for n in nodes if n["type"] == "text"]
+    coherent = (
+        not basic_quality
+        and sum(bool(label.strip()) for label in text_labels) >= 2
+        and max(map(len, text_labels), default=0) <= 2048
+        and sum(map(len, text_labels)) <= 32768
+    )
+    original_nodes = nodes
+    shared_size = node_font_size
+    if coherent:
+        shared = _canvas_shared_typography(nodes, node_font_preference)
+        if shared is None:
+            # Keep the bounded existing path for exceptional, non-materializable geometry.
+            coherent = False
+        else:
+            shared_size, nodes = shared
+    node_by_id = {str(node["id"]): node for node in nodes}
     edge_font_size = node_font_size - 2
     smart_routing = (
         not basic_quality
@@ -16008,6 +16154,8 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         and routing_options.get("edgeRouting") == "smart"
     )
     routing_attribute = 'data-edge-routing="smart" ' if smart_routing else ""
+    if coherent and nodes != original_nodes:
+        routing_attribute += 'data-canvas-geometry="adaptive" '
     if basic_quality:
         routing_attribute += 'data-canvas-quality="basic" '
 
@@ -16237,9 +16385,11 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             height,
             max_lines=node_line_budget,
             max_bytes=node_text_byte_budget,
+            fixed_size=coherent and node_type == "text",
             # A group is a container, not an empty text box.
             preferred_size=(
-                max(CANVAS_FONT_SIZES)
+                shared_size if coherent and node_type == "text"
+                else max(CANVAS_FONT_SIZES)
                 if auto_canvas_font and node_type == "text" else node_font_size
             ),
         )
