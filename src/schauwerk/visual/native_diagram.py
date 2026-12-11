@@ -13342,16 +13342,95 @@ _CANVAS_INLINE_MARKDOWN = re.compile(
 )
 
 
-def _canvas_markdown_projection(value: str) -> tuple[str, tuple[tuple[int, int], ...]]:
-    """Project the supported Markdown subset to text and explicit strong ranges.
+_CANVAS_LEGACY_TITLE_WORD = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
+_CANVAS_LEGACY_LIST_PREFIX = re.compile(
+    r"^(?:[-+*•‣◦▪▫–—]|[0-9]{1,9}[.)]|[A-Za-z][.)])[ \t]+\S"
+)
+
+
+_CANVAS_LEGACY_BLOCK_PREFIX = re.compile(r"^(?:#{1,6}(?:[ \t]+|$)|>|\x60{3,}|~{3,})")
+
+
+def _canvas_legacy_heading(value: str) -> str | None:
+    """Infer only a short, structurally separate initial legacy title.
+
+    A single source line is not a paragraph or a wrapped display line. Require
+    subsequent sentence-like prose or an explicitly marked list. For multiword
+    titles without a list, require a separate paragraph and title casing.
+    Indented code, explicit formatting, punctuation-led blocks, bare enumerated
+    lines, and ambiguous sentence fragments stay normal. Markdown is authoritative.
+    """
+    if "\n" not in value and "\r" not in value:
+        return None
+    source_lines = _canvas_iter_source_lines(value)
+    first = next((line for line in source_lines if line.strip(" \t")), "")
+    title = first.rstrip(" \t")
+    if not (2 <= len(title) <= 72 and title[0].isupper()):
+        return None
+    words = title.split()
+    if not (1 <= len(words) <= 6 and all(
+        _CANVAS_LEGACY_TITLE_WORD.fullmatch(word) for word in words
+    )):
+        return None
+    separated = False
+    for line in source_lines:
+        body = line.lstrip(" \t")
+        if not body:
+            separated = True
+            continue
+        if line.startswith(("    ", "\t")):
+            return None
+        if _CANVAS_LEGACY_LIST_PREFIX.match(body):
+            return title
+        # A lower-case continuation or another bare label is not evidence
+        # of a heading. Do not interpret indented source as a new paragraph.
+        if line != body or _CANVAS_LEGACY_BLOCK_PREFIX.match(body):
+            return None
+        # Use the same supported Markdown projection for prose cues, while
+        # preserving raw block and line boundaries. Disable legacy inference
+        # in that nested projection; inline formatting must not change roles.
+        body = _canvas_plain_markdown(body)
+        if not body or not body[0].isupper() or len(body.split(None, 1)) < 2:
+            return None
+        single_label = len(words) == 1 and (len(title) >= 3 or title.isupper())
+        separated_title = separated and all(word[0].isupper() for word in words)
+        if not (single_label or separated_title):
+            return None
+        # A series of unmarked phrases is still a list-like ambiguity. Demand
+        # sentence punctuation, allowing a few lower-case hard-wrap continuations
+        # but never borrowing punctuation from a new item or paragraph.
+        for _ in range(4):
+            if body.rstrip(" \t").rstrip("\"'’”»)]").endswith((".", "!", "?", "…")):
+                return title
+            raw_body = next(source_lines, "")
+            if (
+                not raw_body or raw_body != raw_body.lstrip(" \t")
+                or _CANVAS_LEGACY_BLOCK_PREFIX.match(raw_body)
+                or _CANVAS_LEGACY_LIST_PREFIX.match(raw_body)
+            ):
+                break
+            body = _canvas_plain_markdown(raw_body)
+            if not body or not body[0].islower():
+                break
+        return None
+    return None
+
+
+def _canvas_markdown_projection(
+    value: str, *, infer_legacy_heading: bool = True,
+) -> tuple[str, tuple[tuple[int, int], ...]]:
+    """Project Markdown and conservative legacy title structure to strong ranges.
 
     Ranges are source-text offsets, never wrapped-line indices. Code and escaped
     punctuation do not introduce emphasis. Bound formatting overhead independently
     from the existing visible text budget.
     """
-    text = _canvas_strip_markdown_links(str(value))
+    original = str(value)
+    inferred = _canvas_legacy_heading(original) if infer_legacy_heading else None
+    text = _canvas_strip_markdown_links(original)
     if not any(marker in text for marker in ("#", "**", "__", "\x60", "\\")):
-        return text.strip(" \t\r\n"), ()
+        plain = text.strip(" \t\r\n")
+        return plain, ((0, len(inferred)),) if inferred else ()
     parts: list[str] = []
     strong: list[tuple[int, int]] = []
     offset = 0
@@ -13389,16 +13468,22 @@ def _canvas_markdown_projection(value: str) -> tuple[str, tuple[tuple[int, int],
     leading = len(raw) - len(raw.lstrip(" \t\r\n"))
     if len(strong) > 128:
         return plain, ()
-    return plain, tuple(
+    ranges = tuple(
         (max(0, left - leading), min(len(plain), right - leading))
         for left, right in strong
         if right > leading and left < leading + len(plain)
     )
+    if (
+        inferred and len(strong) < 128 and plain.startswith(inferred)
+        and plain[len(inferred):].lstrip(" \t").startswith("\n")
+    ):
+        ranges = ((0, len(inferred)),) + ranges
+    return plain, ranges
 
 
 def _canvas_plain_markdown(value: str) -> str:
     """Normalize the supported Markdown subset without changing source text."""
-    return _canvas_markdown_projection(value)[0]
+    return _canvas_markdown_projection(value, infer_legacy_heading=False)[0]
 
 
 def _canvas_styled_lines(
