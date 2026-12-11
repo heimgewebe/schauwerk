@@ -13348,6 +13348,9 @@ _CANVAS_LEGACY_LIST_PREFIX = re.compile(
 )
 
 
+_CANVAS_LEGACY_BLOCK_PREFIX = re.compile(r"^(?:#{1,6}(?:[ \t]+|$)|>|\x60{3,}|~{3,})")
+
+
 def _canvas_legacy_heading(value: str) -> str | None:
     """Infer only a short, structurally separate initial legacy title.
 
@@ -13381,7 +13384,13 @@ def _canvas_legacy_heading(value: str) -> str | None:
             return title
         # A lower-case continuation or another bare label is not evidence
         # of a heading. Do not interpret indented source as a new paragraph.
-        if line != body or not body[0].isupper() or len(body.split(None, 1)) < 2:
+        if line != body or _CANVAS_LEGACY_BLOCK_PREFIX.match(body):
+            return None
+        # Use the same supported Markdown projection for prose cues, while
+        # preserving raw block and line boundaries. Disable legacy inference
+        # in that nested projection; inline formatting must not change roles.
+        body = _canvas_plain_markdown(body)
+        if not body or not body[0].isupper() or len(body.split(None, 1)) < 2:
             return None
         single_label = len(words) == 1 and (len(title) >= 3 or title.isupper())
         separated_title = separated and all(word[0].isupper() for word in words)
@@ -13393,7 +13402,14 @@ def _canvas_legacy_heading(value: str) -> str | None:
         for _ in range(4):
             if body.rstrip(" \t").rstrip("\"'’”»)]").endswith((".", "!", "?", "…")):
                 return title
-            body = next(source_lines, "")
+            raw_body = next(source_lines, "")
+            if (
+                not raw_body or raw_body != raw_body.lstrip(" \t")
+                or _CANVAS_LEGACY_BLOCK_PREFIX.match(raw_body)
+                or _CANVAS_LEGACY_LIST_PREFIX.match(raw_body)
+            ):
+                break
+            body = _canvas_plain_markdown(raw_body)
             if not body or not body[0].islower():
                 break
         return None
