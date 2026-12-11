@@ -13352,7 +13352,7 @@ def _canvas_legacy_heading(value: str) -> str | None:
     """Infer only a short, structurally separate initial legacy title.
 
     A single source line is not a paragraph or a wrapped display line. Require
-    subsequent independent prose or an explicitly marked list. For multiword
+    subsequent sentence-like prose or an explicitly marked list. For multiword
     titles without a list, require a separate paragraph and title casing.
     Indented code, explicit formatting, punctuation-led blocks, bare enumerated
     lines, and ambiguous sentence fragments stay normal. Markdown is authoritative.
@@ -13383,10 +13383,19 @@ def _canvas_legacy_heading(value: str) -> str | None:
         # of a heading. Do not interpret indented source as a new paragraph.
         if line != body or not body[0].isupper() or len(body.split(None, 1)) < 2:
             return None
-        if len(words) == 1 and (len(title) >= 3 or title.isupper()):
-            return title
-        if separated and all(word[0].isupper() for word in words):
-            return title
+        single_label = len(words) == 1 and (len(title) >= 3 or title.isupper())
+        separated_title = separated and all(word[0].isupper() for word in words)
+        if not (single_label or separated_title):
+            return None
+        # A series of unmarked phrases is still a list-like ambiguity. Demand
+        # sentence punctuation, allowing a few lower-case hard-wrap continuations
+        # but never borrowing punctuation from a new item or paragraph.
+        for _ in range(4):
+            if body.rstrip(" \t").rstrip("\"'’”»)]").endswith((".", "!", "?", "…")):
+                return title
+            body = next(source_lines, "")
+            if not body or not body[0].islower():
+                break
         return None
     return None
 
