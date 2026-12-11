@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from schauwerk.visual.native_diagram import render_native_editing_document
+from schauwerk.visual.native_diagram import (
+    _canvas_markdown_projection,
+    render_native_editing_document,
+)
 from schauwerk.visual.native_document import (
     editing_document_to_json_canvas,
     json_canvas_to_editing_document,
@@ -140,12 +143,41 @@ def test_shared_typography_measures_more_than_64_lines(size):
     assert _box(cards["long"])[3] == _box(cards["peer"])[3]
 
 
+# Acceptance oracle is deliberately independent of the inference algorithm.
+# These are the intended titles in the unchanged, user-supplied regression.
+SINN_TITLES = {
+    "28e16ce0dd83bdc0": "SINN",
+    "95febf5dad20d5f6": "VERSTEHEN",
+    "83c5ba35b944b1ee": "Wahrnehmung",
+    "1a3075761663413f": "Kohärenz",
+    "9e23cb694d629985": "Deutung",
+    "884cdeca09fa9405": "AUSRICHTUNG",
+    "1de1777555a63e17": "Werte",
+    "70b430339ffc7418": "Ziele",
+    "18ced0ccaad1fb01": "Integrität",
+    "124cb624b21695ed": "VERBUNDENHEIT",
+    "d2995d4a89651325": "Zugehörigkeit",
+    "5341e5a85a7b1a44": "Resonanz",
+    "168dc4a17a3bfcde": "Beitrag",
+    "b6158d90697d2210": "EXISTENZ",
+    "f3dd7926ae4cee7d": "Vorgefunden",
+    "727290d8b4952d70": "Entdeckt",
+    "74c9f37c26cb5d5c": "Gestaltet",
+    "4601b573d6b67ac9": "Endlichkeit",
+    "3dca79a20ab3fb97": "BRUCH",
+    "90cbca921020609e": "PRÜFUNG",
+    "70b7e8045400f061": "NEUORIENTIERUNG",
+}
+
+
 def test_sinn_auto_layout_is_compact_landscape_and_plain_text_is_not_a_heading():
-    canvas = json.loads(FIXTURE.read_bytes())
-    cards = _cards(_render(canvas))
+    raw = FIXTURE.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == DIGEST
+    canvas = json.loads(raw)
+    root = _render(canvas)
+    cards = _cards(root)
     boxes = [_box(item) for item in cards.values()]
     groups = [n for n in canvas["nodes"] if n["type"] == "group"]
-    root = _render(canvas)
     all_boxes = [
         _box(item) for item in root.iter(SVG + "g")
         if item.get("data-canvas-type") in ("text", "group")
@@ -156,8 +188,26 @@ def test_sinn_auto_layout_is_compact_landscape_and_plain_text_is_not_a_heading()
     assert width * height < 1875 * 1888
     assert max(_box(cards[n["id"]])[3] for n in canvas["nodes"]
                if n["type"] == "text" and n["height"] == 144) < 200
-    assert all(t.get("font-weight") == "500"
-               for t in cards["db037f73b7296922"].findall(SVG + "text"))
+    # Catch both sides of the regression, not merely the absence of false bold.
+    assert set(cards) == set(SINN_TITLES) | {"db037f73b7296922"}
+    for node_id, card in cards.items():
+        lines = card.findall(SVG + "text")
+        expected_title = SINN_TITLES.get(node_id)
+        bold_lines = [
+            "".join(t.itertext()) for t in lines if t.get("font-weight") == "700"
+        ]
+        assert bold_lines == ([expected_title] if expected_title else []), node_id
+        assert all(
+            t.get("font-weight") == "500"
+            for t in lines
+            if t.get("font-weight") != "700"
+        ), node_id
+        assert not any(
+            t.get("font-weight") == "700" for t in card.iter(SVG + "tspan")
+        ), node_id
+    for group in root.iter(SVG + "g"):
+        if group.get("data-canvas-type") == "group":
+            assert all(t.get("font-weight") == "700" for t in group.findall(SVG + "text"))
     assert not any(_overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
     assert len(groups) == 5
 
@@ -195,3 +245,63 @@ def test_explicit_semantics_survive_wrapping_and_inline_emphasis():
               if span.get("font-weight") == "700"]
     assert strong == ["stark"]
     assert any("**code**" in "".join(t.itertext()) for t in texts)
+
+
+@pytest.mark.parametrize(("source", "expected_strong"), [
+    ("Wahrnehmung\nWas ist bedeutsam?", ["Wahrnehmung"]),
+    ("SINN\n\nWas ist bedeutsam?", ["SINN"]),
+    ("Endlichkeit\r\nBegrenzte Zeit, Verlust und Zufall.", ["Endlichkeit"]),
+    ("\n\n  \nVerstehen\nWas ist bedeutsam?", ["Verstehen"]),
+    ("Zentrale Begriffe\n\nEine eigenständige Erläuterung folgt.", ["Zentrale Begriffe"]),
+    ("Dimensionen des Verstehens\n- Wahrnehmung\n- Deutung", ["Dimensionen des Verstehens"]),
+    ("Dimensionen des Verstehens\n1. Wahrnehmung\n2. Deutung", ["Dimensionen des Verstehens"]),
+    ("Dimensionen des Verstehens\n• Wahrnehmung\n• Deutung", ["Dimensionen des Verstehens"]),
+    ("Wahrnehmung\n- Kohärenz\n- Deutung", ["Wahrnehmung"]),
+    ("Wahrnehmung\nEin **wichtiges** Beispiel.", ["Wahrnehmung", "wichtiges"]),
+    ("# Eine ausdrücklich markierte Überschrift\nText.",
+     ["Eine ausdrücklich markierte Überschrift"]),
+    ("**Titel**\nEin Text.", ["Titel"]),
+    ("Nur **dieser Teil**\nEin Text.", ["dieser Teil"]),
+    ("Sinn ist nicht bloß Nutzen, Erfolg oder Glück.", []),
+    ("Sinn ist nicht bloß\nNutzen, Erfolg oder Glück.", []),
+    ("Sinn\nist nicht bloß Nutzen.", []),
+    ("Heute gehe ich einkaufen\n\nMorgen habe ich Zeit.", []),
+    ("Eine Aussage.\nEine zweite Aussage.", []),
+    ("Wahrnehmung\nKohärenz\nDeutung", []),
+    ("Wahrnehmung", []),
+    ("- Wahrnehmung\n- Kohärenz", []),
+    ("* Wahrnehmung\n* Kohärenz", []),
+    ("+ Wahrnehmung\n+ Kohärenz", []),
+    ("1. Wahrnehmung\n2. Kohärenz", []),
+    ("1) Wahrnehmung\n2) Kohärenz", []),
+    ("a) Wahrnehmung\nb) Kohärenz", []),
+    ("• Wahrnehmung\n• Kohärenz", []),
+    ("– Wahrnehmung\n– Kohärenz", []),
+    ("- [ ] Wahrnehmung\n- [x] Kohärenz", []),
+    ("- **Wahrnehmung**\n- Kohärenz", ["Wahrnehmung"]),
+    ("> Wahrnehmung\nEin Zitat.", []),
+    ("    Wahrnehmung\n    Ein Codeblock.", []),
+    ("\x60Wahrnehmung\x60\nEin Beispiel.", []),
+    ("[Wahrnehmung](https://example.test)\nEin Beispiel.", []),
+    ("\\# Wahrnehmung\nEin Beispiel.", []),
+])
+def test_legacy_heading_inference_respects_original_source_structure(source, expected_strong):
+    plain, ranges = _canvas_markdown_projection(source)
+    assert [plain[start:end] for start, end in ranges] == expected_strong
+
+
+def test_inferred_heading_wraps_as_heading_but_list_items_remain_normal():
+    source = {
+        "nodes": [{
+            "id": "text", "type": "text", "x": 0, "y": 0,
+            "width": 200, "height": 450,
+            "text": "Dimensionen des Verstehens\n- Wahrnehmung\n- Kohärenz",
+        }],
+        "edges": [], "schauwerk": {"fontSize": 16, "layoutMode": "manual"},
+    }
+    texts = _cards(_render(source))["text"].findall(SVG + "text")
+    heading = " ".join("".join(t.itertext()) for t in texts if t.get("font-weight") == "700")
+    normal = " ".join("".join(t.itertext()) for t in texts if t.get("font-weight") == "500")
+    assert heading == "Dimensionen des Verstehens"
+    assert normal == "- Wahrnehmung - Kohärenz"
+    assert len([t for t in texts if t.get("font-weight") == "700"]) > 1
