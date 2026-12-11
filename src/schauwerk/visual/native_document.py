@@ -202,6 +202,8 @@ def validate_json_canvas(value: Any) -> dict[str, Any]:
             "simple", "smart",
         ):
             raise NativeDocumentError("schauwerk.edgeRouting must be simple or smart")
+        if "layoutMode" in extension and extension["layoutMode"] not in ("auto", "manual"):
+            raise NativeDocumentError("schauwerk.layoutMode must be auto or manual")
         if "fontSize" in extension and extension["fontSize"] != "auto" and (
             type(extension["fontSize"]) is not int
             or extension["fontSize"] not in CANVAS_FONT_SIZES
