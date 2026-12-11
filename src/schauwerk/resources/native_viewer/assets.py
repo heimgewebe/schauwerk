@@ -57,6 +57,11 @@ INDEX_HTML = r"""<!doctype html>
           <summary>Bearbeiten</summary>
           <div class="edit-menu" role="group" aria-label="Bearbeiten">
             <div class="edge-port-controls document-only" id="canvasTypography" hidden>
+              <label for="canvasLayoutMode">Layout</label>
+              <select id="canvasLayoutMode" aria-label="Layout des Canvas" title="Automatisch optimiert die Darstellung, manuell bewahrt die Quellgeometrie.">
+                <option value="auto" selected>Automatisch</option>
+                <option value="manual">Quelllayout (manuell)</option>
+              </select>
               <label for="canvasFontSize">Schrift-Zielgröße</label>
               <select id="canvasFontSize" aria-label="Schrift-Zielgröße des Canvas" title="Knotenschrift wird bei Bedarf an den vorhandenen Platz angepasst; Kantenbeschriftungen werden neu angeordnet.">
                 <option value="auto" selected>Automatisch (12–24 px)</option>
@@ -1508,6 +1513,9 @@ function documentSnapshot({ materializeGeometry = false } = {}) {
     if (materialize) Object.assign(node, canvasBaseGeometry(node));
     node.x = Math.round(Number(node.x) + offset.x);
     node.y = Math.round(Number(node.y) + offset.y);
+  }
+  if (materialize || hasMove) {
+    snapshot.source.schauwerk = { ...(snapshot.source.schauwerk || {}), layoutMode: "manual" };
   }
   return boundedDocumentState(snapshot);
 }
@@ -3075,7 +3083,12 @@ function updateDocumentToolbarState() {
   updateRoutingControl();
   const typography = document.querySelector("#canvasTypography");
   const fontSize = document.querySelector("#canvasFontSize");
+  const layoutMode = document.querySelector("#canvasLayoutMode");
   if (typography instanceof HTMLElement) typography.hidden = observationMode;
+  if (layoutMode instanceof HTMLSelectElement) {
+    layoutMode.disabled = observationMode;
+    layoutMode.value = sourceModel?.source?.schauwerk?.layoutMode ?? "auto";
+  }
   if (fontSize instanceof HTMLSelectElement) {
     fontSize.disabled = observationMode;
     fontSize.value = String(sourceModel?.source?.schauwerk?.fontSize ?? "auto");
@@ -4175,6 +4188,15 @@ smartRoutingButton?.addEventListener("click", () => {
   const snapshot = documentSnapshot();
   if (!snapshot) return;
   snapshot.source.schauwerk = { ...(snapshot.source.schauwerk || {}), edgeRouting: next };
+  rebuildDocument(snapshot);
+});
+document.querySelector("#canvasLayoutMode")?.addEventListener("change", (event) => {
+  if (!documentEditorHosted || observationMode) return;
+  const value = event.target.value;
+  if (!["auto", "manual"].includes(value)) return;
+  const snapshot = documentSnapshot();
+  if (!snapshot) return;
+  snapshot.source.schauwerk = { ...(snapshot.source.schauwerk || {}), layoutMode: value };
   rebuildDocument(snapshot);
 });
 document.querySelector("#canvasFontSize")?.addEventListener("change", (event) => {

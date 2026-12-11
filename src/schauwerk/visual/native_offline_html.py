@@ -410,9 +410,16 @@ def sanitize_native_svg(svg: str) -> SanitizedSvg:
         for child in element:
             parts.append(emit(child, depth + 1, owner_edge))
             tail = child.tail or ""
-            if tail.strip():
+            if name in {"text", "tspan"} and _local_name(child.tag) == "tspan":
+                # Inline emphasis emits text after a tspan. Preserve it as escaped
+                # text, and count it against the same global text budget.
+                text_total += len(tail)
+                if text_total > MAX_TEXT_CHARS:
+                    raise OfflineHtmlError("SVG text exceeds the offline export limit")
+                parts.append(_escape_text(tail))
+            elif tail.strip():
                 raise OfflineHtmlError("SVG contains unexpected text between elements")
-            if name in _TEXT_ELEMENTS and tail:
+            elif name in _TEXT_ELEMENTS and tail:
                 parts.append(_escape_text(tail))
         rendered_attributes = "".join(
             f' {key}="{_escape_attribute(value)}"' for key, value in attributes

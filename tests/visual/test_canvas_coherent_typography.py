@@ -138,3 +138,60 @@ def test_shared_typography_measures_more_than_64_lines(size):
     assert cards["long"].get("data-text-truncated") is None
     assert [t.text for t in cards["long"].findall(SVG + "text")] == ["Line"] * 100
     assert _box(cards["long"])[3] == _box(cards["peer"])[3]
+
+
+def test_sinn_auto_layout_is_compact_landscape_and_plain_text_is_not_a_heading():
+    canvas = json.loads(FIXTURE.read_bytes())
+    cards = _cards(_render(canvas))
+    boxes = [_box(item) for item in cards.values()]
+    groups = [n for n in canvas["nodes"] if n["type"] == "group"]
+    root = _render(canvas)
+    all_boxes = [
+        _box(item) for item in root.iter(SVG + "g")
+        if item.get("data-canvas-type") in ("text", "group")
+    ]
+    width = max(x + w for x, y, w, h in all_boxes) - min(x for x, y, w, h in all_boxes)
+    height = max(y + h for x, y, w, h in all_boxes) - min(y for x, y, w, h in all_boxes)
+    assert width > height
+    assert width * height < 1875 * 1888
+    assert max(_box(cards[n["id"]])[3] for n in canvas["nodes"]
+               if n["type"] == "text" and n["height"] == 144) < 200
+    assert all(t.get("font-weight") == "500"
+               for t in cards["db037f73b7296922"].findall(SVG + "text"))
+    assert not any(_overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+    assert len(groups) == 5
+
+
+def test_manual_mode_preserves_source_geometry_even_when_font_cannot_fit():
+    canvas = json.loads(FIXTURE.read_bytes())
+    canvas["schauwerk"] = {"fontSize": 24, "layoutMode": "manual"}
+    root = _render(canvas)
+    cards = _cards(root)
+    assert root.get("data-canvas-geometry") is None
+    for node in canvas["nodes"]:
+        if node["type"] == "text":
+            assert _box(cards[node["id"]]) == tuple(
+                node[key] for key in ("x", "y", "width", "height")
+            )
+
+
+def test_explicit_semantics_survive_wrapping_and_inline_emphasis():
+    source = {
+        "nodes": [{
+            "id": "text", "type": "text", "x": 0, "y": 0,
+            "width": 200, "height": 450,
+            "text": "Unmarkierter Text ist keine Überschrift.\n"
+                    "# Eine ausdrücklich ausgezeichnete lange Überschrift\n"
+                    "Normal **stark** normal\n"
+                    "\x60**code**\x60",
+        }],
+        "edges": [], "schauwerk": {"fontSize": 16, "layoutMode": "manual"},
+    }
+    texts = _cards(_render(source))["text"].findall(SVG + "text")
+    assert texts[0].get("font-weight") == "500"
+    heading = " ".join("".join(t.itertext()) for t in texts if t.get("font-weight") == "700")
+    assert heading == "Eine ausdrücklich ausgezeichnete lange Überschrift"
+    strong = [span.text.strip() for t in texts for span in t.findall(SVG + "tspan")
+              if span.get("font-weight") == "700"]
+    assert strong == ["stark"]
+    assert any("**code**" in "".join(t.itertext()) for t in texts)

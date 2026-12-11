@@ -148,6 +148,19 @@ def test_offline_html_preserves_ids_edges_markers_and_escapes_every_text() -> No
     assert "Probe &lt;Schaubild&gt;" in page
 
 
+def test_offline_html_preserves_explicit_inline_emphasis_and_escaped_tail() -> None:
+    canvas = _canvas()
+    canvas["nodes"][1].update(text="Vor **fett** nach <Probe>", width=650)
+    canvas["schauwerk"] = {"layoutMode": "manual"}
+    svg = _svg(canvas)
+    assert 'font-weight="700">fett' in svg
+    sanitized = sanitize_native_svg(svg).markup
+    assert 'font-weight="700">fett' in sanitized
+    assert "nach &lt;Probe&gt;" in sanitized
+    assert "nach &lt;Probe&gt;" in build_offline_html(canvas, svg).html.decode("utf-8")
+    assert "<Probe>" not in sanitized
+
+
 def test_offline_html_drops_private_canvas_extensions_and_editor_state() -> None:
     canvas = _canvas()
     canvas["schauwerk"] = {"edgeRouting": "smart", "private": "do-not-export"}

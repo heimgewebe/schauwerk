@@ -205,7 +205,7 @@ def test_json_canvas_markdown_is_normalized_for_display_without_roundtrip_loss()
 
     root = ET.fromstring(render_native_editing_document(document))
     rendered_text = "\n".join(
-        (element.text or "")
+        "".join(element.itertext())
         for element in root.findall(f".//{SVG_NS}text")
         if element.attrib.get("data-node-label") == "true"
     )
@@ -3367,7 +3367,7 @@ def test_native_document_numeric_run_uses_conservative_bold_fallback_width() -> 
     assert "".join(item.text or "" for item in texts) == label
     assert len(texts) == 1
     assert int(texts[0].attrib["font-size"]) < 16
-    assert texts[0].attrib["font-weight"] == "700"
+    assert texts[0].attrib["font-weight"] == "500"
     assert native_diagram._estimated_canvas_wrap_width(
         texts[0].text or "", size=int(texts[0].attrib["font-size"])
     ) <= 279
@@ -3419,7 +3419,7 @@ def test_native_document_roman_numeral_run_uses_calibrated_fallback_width() -> N
         or len(texts) > 1
         or max(int(item.attrib["font-size"]) for item in texts) < 16
     )
-    assert all(item.attrib["font-weight"] == "700" for item in texts)
+    assert all(item.attrib["font-weight"] == "500" for item in texts)
 
 
 def test_native_document_narrow_punctuation_uses_conservative_fallback_width() -> None:
@@ -3509,7 +3509,7 @@ def test_native_document_lowercase_run_shrinks_for_bold_fallback_width() -> None
     assert "".join(item.text or "" for item in texts) == label
     assert len(texts) == 1
     assert int(texts[0].attrib["font-size"]) <= 15
-    assert texts[0].attrib["font-weight"] == "700"
+    assert texts[0].attrib["font-weight"] == "500"
 
 
 def test_native_document_plus_run_shrinks_for_bold_fallback_width() -> None:
@@ -3548,7 +3548,7 @@ def test_native_document_plus_run_shrinks_for_bold_fallback_width() -> None:
     assert "".join(item.text or "" for item in texts) == label
     assert len(texts) == 1
     assert int(texts[0].attrib["font-size"]) <= 13
-    assert texts[0].attrib["font-weight"] == "700"
+    assert texts[0].attrib["font-weight"] == "500"
 
 
 def test_native_document_canvas_text_budget_reserves_later_visible_labels() -> None:

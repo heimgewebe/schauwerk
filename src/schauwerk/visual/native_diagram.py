@@ -13335,16 +13335,131 @@ def _canvas_strip_markdown_links(value: str) -> str:
     return "".join(output)
 
 
+_CANVAS_INLINE_MARKDOWN = re.compile(
+    r"\\([\\*_\x60#])|(?<!\\)\x60([^\x60\r\n]+)\x60|"
+    r"(?<!\\)\*\*(?=\S)([^*\r\n]+?)(?<=\S)(?<!\\)\*\*|"
+    r"(?<![\\\w])__(?=\S)([^_\r\n]+?)(?<=\S)(?<!\\)__(?!\w)"
+)
+
+
+def _canvas_markdown_projection(value: str) -> tuple[str, tuple[tuple[int, int], ...]]:
+    """Project the supported Markdown subset to text and explicit strong ranges.
+
+    Ranges are source-text offsets, never wrapped-line indices. Code and escaped
+    punctuation do not introduce emphasis. Bound formatting overhead independently
+    from the existing visible text budget.
+    """
+    text = _canvas_strip_markdown_links(str(value))
+    if not any(marker in text for marker in ("#", "**", "__", "\x60", "\\")):
+        return text.strip(" \t\r\n"), ()
+    parts: list[str] = []
+    strong: list[tuple[int, int]] = []
+    offset = 0
+
+    def append(part: str, bold: bool = False) -> None:
+        nonlocal offset
+        if not part:
+            return
+        parts.append(part)
+        if bold and len(strong) <= 128:
+            if strong and strong[-1][1] == offset:
+                strong[-1] = (strong[-1][0], offset + len(part))
+            else:
+                strong.append((offset, offset + len(part)))
+        offset += len(part)
+
+    for index, line in enumerate(_canvas_iter_source_lines(text)):
+        if index:
+            append("\n")
+        heading = re.match(r"^#{1,6}[ \t]+", line)
+        if heading:
+            line = line[heading.end():]
+        cursor = 0
+        for match in _CANVAS_INLINE_MARKDOWN.finditer(line):
+            append(line[cursor:match.start()], bool(heading))
+            escaped, code, stars, underscores = match.groups()
+            append(
+                escaped or code or stars or underscores or "",
+                bool(heading) or stars is not None or underscores is not None,
+            )
+            cursor = match.end()
+        append(line[cursor:], bool(heading))
+    raw = "".join(parts)
+    plain = raw.strip(" \t\r\n")
+    leading = len(raw) - len(raw.lstrip(" \t\r\n"))
+    if len(strong) > 128:
+        return plain, ()
+    return plain, tuple(
+        (max(0, left - leading), min(len(plain), right - leading))
+        for left, right in strong
+        if right > leading and left < leading + len(plain)
+    )
+
+
 def _canvas_plain_markdown(value: str) -> str:
-    """Normalize the bounded Markdown subset already used by the legacy Canvas path."""
+    """Normalize the supported Markdown subset without changing source text."""
+    return _canvas_markdown_projection(value)[0]
 
-    text = re.sub(r"^#{1,6}\s+", "", str(value), flags=re.MULTILINE)
-    text = _canvas_strip_markdown_links(text)
-    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
-    text = re.sub(r"__([^_]+)__", r"\1", text)
-    text = re.sub(r"\x60([^\x60]+)\x60", r"\1", text)
-    return text.strip(" \t\r\n")
 
+def _canvas_styled_lines(
+    plain: str, strong: Sequence[tuple[int, int]], lines: Sequence[tuple[str, int]],
+) -> list[tuple[str, str]]:
+    """Transfer explicit emphasis through wrapping; never guess on a mismatch."""
+    if not strong:
+        return [("500", _canvas_xml(line)) for line, _ in lines]
+    cursor = range_index = 0
+    aligned = True
+    result: list[tuple[str, str]] = []
+    for line, _ in lines:
+        flags: list[bool] = []
+        previous = False
+        for character in line:
+            if character in " \t\r\n" or _canvas_is_zero_advance_control(character):
+                flags.append(previous)
+                continue
+            while cursor < len(plain) and (
+                plain[cursor] in " \t\r\n"
+                or _canvas_is_zero_advance_control(plain[cursor])
+            ):
+                cursor += 1
+            if cursor >= len(plain):
+                aligned = False
+            elif (plain[cursor] if _xml_10_character_allowed(plain[cursor]) else "\ufffd"
+                  ) != character:
+                aligned = False
+            if not aligned:
+                flags.append(False)
+                previous = False
+                continue
+            while range_index < len(strong) and strong[range_index][1] <= cursor:
+                range_index += 1
+            previous = (
+                range_index < len(strong)
+                and strong[range_index][0] <= cursor < strong[range_index][1]
+            )
+            flags.append(previous)
+            cursor += 1
+        visible = [
+            flag for character, flag in zip(line, flags, strict=True)
+            if character not in " \t\r\n" and not _canvas_is_zero_advance_control(character)
+        ]
+        if visible and all(visible):
+            result.append(("700", _canvas_xml(line)))
+        elif not any(flags):
+            result.append(("500", _canvas_xml(line)))
+        else:
+            chunks: list[str] = []
+            start = 0
+            for index in range(1, len(line) + 1):
+                if index == len(line) or flags[index] != flags[start]:
+                    content = _canvas_xml(line[start:index])
+                    chunks.append(
+                        f'<tspan font-weight="700">{content}</tspan>'
+                        if flags[start] else content
+                    )
+                    start = index
+            result.append(("500", "".join(chunks)))
+    return result
 
 @dataclass(frozen=True)
 class _CanvasTextLayout:
@@ -15992,7 +16107,8 @@ def _canvas_expand_axis(
 
 
 def _canvas_coherent_geometry(
-    nodes: list[Mapping[str, Any]], size: int,
+    nodes: list[Mapping[str, Any]], size: int, *,
+    width_factor: float = 1.0, compact: bool = False,
 ) -> list[Mapping[str, Any]] | None:
     """Derive valid presentation geometry without changing explicit source coordinates."""
     peers = [
@@ -16009,8 +16125,10 @@ def _canvas_coherent_geometry(
         )
         # Ordinary complete words should fit; exceptionally long tokens still
         # use the existing grapheme-safe wrapping instead of widening indefinitely.
-        widths[key] = max(widths.get(key, key[0]), 28 + size * 2,
-                          min(440, math.ceil(longest) + 28))
+        widths[key] = max(
+            widths.get(key, math.ceil(key[0] * width_factor)), 28 + size * 2,
+            min(440, math.ceil(longest) + 28),
+        )
     x_growth = _canvas_expand_axis([
         (int(node["x"]), int(node["x"]) + int(node["width"]),
          widths[(int(node["width"]), int(node["height"]))])
@@ -16024,7 +16142,9 @@ def _canvas_coherent_geometry(
     for node, label in peers:
         key = (int(node["width"]), int(node["height"]))
         x = int(node["x"])
-        actual_width = mapped(x + key[0], x_growth) - mapped(x, x_growth)
+        actual_width = (
+            widths[key] if compact else mapped(x + key[0], x_growth) - mapped(x, x_growth)
+        )
         # Size against the existing renderer budget, not an arbitrary 64-line
         # prefix. Allow the full line/paragraph baseline progression.
         layout = _canvas_text_layout(
@@ -16036,7 +16156,12 @@ def _canvas_coherent_geometry(
         if layout.truncated:
             return None
         needed = layout.lines[-1][1] + clearance if layout.lines else 0
-        heights[key] = max(heights.get(key, key[1]), needed)
+        # A compact card occupies only its peer-class minimum inside its
+        # monotonically expanded envelope, not every unrelated inserted band.
+        minimum_height = key[1] if not compact or not label else size + 22
+        heights[key] = max(
+            heights.get(key, minimum_height), minimum_height, needed + (4 if compact else 0),
+        )
     y_growth = _canvas_expand_axis([
         (int(node["y"]), int(node["y"]) + int(node["height"]),
          heights[(int(node["width"]), int(node["height"]))])
@@ -16051,26 +16176,31 @@ def _canvas_coherent_geometry(
         if (abs(left) > MAX_NATIVE_ABS_COORDINATE or abs(top) > MAX_NATIVE_ABS_COORDINATE
                 or right - left > MAX_NATIVE_DIMENSION or bottom - top > MAX_NATIVE_DIMENSION):
             return None
+        if compact and node["type"] == "text":
+            key = (int(node["width"]), int(node["height"]))
+            target_w, target_h = widths[key], heights[key]
+            if target_w > right - left or target_h > bottom - top:
+                return None
+            left += (right - left - target_w) // 2
+            top += (bottom - top - target_h) // 2
+            right, bottom = left + target_w, top + target_h
         result.append(dict(node, x=left, y=top, width=right-left, height=bottom-top))
     return result
 
 
 def _canvas_shared_typography(
-    nodes: list[Mapping[str, Any]], preference: int | str,
+    nodes: list[Mapping[str, Any]], preference: int | str, *, manual: bool = False,
 ) -> tuple[int, list[Mapping[str, Any]]] | None:
-    """Select one physical-scale-aware font for an ordinary role-free Canvas."""
+    """Choose coherent typography by effective fitted size, not nominal pixels."""
     def extent(items: list[Mapping[str, Any]], axis: str, dimension: str) -> int:
         return (max(int(n[axis]) + int(n[dimension]) for n in items)
                 - min(int(n[axis]) for n in items))
 
     width, height = extent(nodes, "x", "width"), extent(nodes, "y", "height")
-    candidates = (
-        sorted(size for size in CANVAS_FONT_SIZES if size >= CANVAS_DEFAULT_FONT_SIZE)
-        if preference == "auto" else [int(preference)]
-    )
-    # A manually positioned layout is valuable in its own right. First find
-    # the largest common size that displays every label in the existing boxes.
-    # Only use derived reflow when even the common baseline cannot fit.
+    automatic = preference == "auto"
+    candidates = sorted(CANVAS_FONT_SIZES) if automatic else [int(preference)]
+    text_nodes = [node for node in nodes if node["type"] == "text"]
+    original = None
     for size in reversed(candidates):
         if all(
             not _canvas_text_layout(
@@ -16079,25 +16209,60 @@ def _canvas_shared_typography(
                 max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
                 preferred_size=size, fixed_size=True,
             ).truncated
-            for node in nodes if node["type"] == "text"
+            for node in text_nodes
         ):
-            return size, nodes
+            original = (size, nodes)
+            break
+    if manual:
+        return original
+    # Keep an already comfortably readable explicit arrangement. A new
+    # automatic layout is only necessary when common text would be too small.
+    if original is not None and (not automatic or original[0] >= CANVAS_DEFAULT_FONT_SIZE):
+        return original
 
-    best_score = -1.0
-    best = None
+    # Compare against a constant paper-shaped viewport in the source
+    # orientation, including the native SVG's 88-unit outer safety margin.
+    # This prevents a landscape diagram becoming a tall, sparse portrait
+    # just to obtain a bigger number in the font-size attribute.
+    paper_w, paper_h = (math.sqrt(2), 1.0) if width >= height else (1.0, math.sqrt(2))
+    options: list[tuple[float, int, int, list[Mapping[str, Any]]]] = []
+
+    def consider(size: int, geometry: list[Mapping[str, Any]]) -> None:
+        w, h = extent(geometry, "x", "width"), extent(geometry, "y", "height")
+        if automatic and (w >= h) != (width >= height):
+            return
+        fit = min(paper_w / (w + 176), paper_h / (h + 176))
+        options.append((size * fit, w * h, size, geometry))
+
+    if original is not None:
+        consider(*original)
+    # Bound candidate search on larger / exceptional documents. Their established
+    # full-text geometry path remains available, without multiplying probe work.
+    compact = automatic and len(nodes) <= 64 and all(
+        len(str(node.get("label", ""))) <= 512 for node in text_nodes
+    ) and sum(len(str(node.get("label", ""))) for node in text_nodes) <= 8192
+    factors = (1.0, 1.3, 1.6) if compact else (1.0,)
     for size in candidates:
-        geometry = _canvas_coherent_geometry(nodes, size)
-        if geometry is None:
-            continue
-        # Compare effective text size when the entire diagram is fitted to the
-        # same page or screen, not font size in SVG units alone.
-        scale_cost = max(1.0, extent(geometry, "x", "width") / max(1, width),
-                         extent(geometry, "y", "height") / max(1, height))
-        score = size / scale_cost
-        if score > best_score:
-            best_score, best = score, (size, geometry)
-    return best
-
+        for factor in factors:
+            geometry = _canvas_coherent_geometry(
+                nodes, size, width_factor=factor, compact=compact,
+            )
+            if geometry is not None:
+                consider(size, geometry)
+    if not options:
+        # Keep complete text even when the source orientation is impossible.
+        for size in reversed(candidates):
+            geometry = _canvas_coherent_geometry(nodes, size)
+            if geometry is not None:
+                return size, geometry
+        return None
+    best_score = max(option[0] for option in options)
+    # Near-identical physical readability does not justify much larger diagrams.
+    _, _, size, geometry = min(
+        (option for option in options if option[0] >= 0.95 * best_score),
+        key=lambda option: (option[1], -option[0], -option[2]),
+    )
+    return size, geometry
 
 def render_native_editing_document(document: Mapping[str, Any]) -> str:
     """Render one explicit-geometry document using the native editor SVG contract."""
@@ -16140,7 +16305,11 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
     original_nodes = nodes
     shared_size = node_font_size
     if coherent:
-        shared = _canvas_shared_typography(nodes, node_font_preference)
+        shared = _canvas_shared_typography(
+            nodes, node_font_preference,
+            manual=isinstance(routing_options, Mapping)
+            and routing_options.get("layoutMode") == "manual",
+        )
         if shared is None:
             # Keep the bounded existing path for exceptional, non-materializable geometry.
             coherent = False
@@ -16365,7 +16534,9 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         width = int(node["width"])
         height = int(node["height"])
         label = str(node.get("label", ""))
-        display_label = _canvas_plain_markdown(label) if node_type == "text" else label
+        display_label, strong_ranges = (
+            _canvas_markdown_projection(label) if node_type == "text" else (label, ())
+        )
         has_visible_label = _canvas_has_layout_content(display_label)
         reserve_for_later = max(
             0,
@@ -16444,13 +16615,17 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             bottom_space = height - text_layout.lines[-1][1]
             descender_clearance = (text_layout.size + 2) // 3 + 2
             text_y -= max(0, descender_clearance - bottom_space)
-        for line_index, (line, baseline_offset) in enumerate(text_layout.lines):
-            weight = "700" if line_index == 0 or node_type == "group" else "500"
+        styled = _canvas_styled_lines(display_label, strong_ranges, text_layout.lines)
+        for (_, baseline_offset), (weight, markup) in zip(
+            text_layout.lines, styled, strict=True,
+        ):
+            if node_type == "group":
+                weight = "700"
             lines.append(
                 f'<text data-node-label="true" x="{text_x}" '
                 f'y="{text_y + baseline_offset}" font-family="Inter, sans-serif" '
                 f'font-size="{text_layout.size}" font-weight="{weight}" fill="#172033" '
-                f'clip-path="url(#{label_clip_id})">{_canvas_xml(line)}</text>'
+                f'clip-path="url(#{label_clip_id})">{markup}</text>'
             )
         lines.append("</g>")
 
