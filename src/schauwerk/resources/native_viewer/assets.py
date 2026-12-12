@@ -136,7 +136,7 @@ __SCHAUWERK_NATIVE_SVG__
       <label for="textInput">Text bearbeiten</label>
       <textarea id="textInput" rows="5"></textarea>
       <div class="dialog-actions">
-        <button id="cancelText" value="cancel" type="submit">Abbrechen</button>
+        <button id="cancelText" value="cancel" type="button">Abbrechen</button>
         <button id="saveText" class="primary-control" value="default" type="button">Übernehmen</button>
       </div>
     </form>
@@ -4291,7 +4291,11 @@ viewport.addEventListener("pointerdown", (event) => {
     clientY: event.clientY,
     background: node === null,
   });
-  viewport.setPointerCapture(event.pointerId);
+  // Capture on the editable group so pointerup and the native dblclick
+  // retain the same target. Moves still bubble to the viewport during drags.
+  const capture = node && documentEditorHosted && !observationMode
+    && event.pointerType === "mouse" ? node : viewport;
+  capture.setPointerCapture(event.pointerId);
   event.preventDefault();
 
   if (activePointers.size === 2 && startPinchIfPossible()) {
@@ -4335,6 +4339,7 @@ viewport.addEventListener("pointerdown", (event) => {
       kind: "drag",
       pointerId: event.pointerId,
       sourceId,
+      fixesLayout: documentEditorHosted && sourceModel?.source?.schauwerk?.layoutMode !== "manual",
       startX: event.clientX,
       startY: event.clientY,
       startOffset,
@@ -4445,7 +4450,8 @@ viewport.addEventListener("pointermove", (event) => {
 function finishPointer(event) {
   const endedGesture = gesture;
   activePointers.delete(event.pointerId);
-  try { viewport.releasePointerCapture(event.pointerId); } catch (_) { /* already released */ }
+  const owner = event.target?.hasPointerCapture?.(event.pointerId) ? event.target : viewport;
+  try { owner.releasePointerCapture(event.pointerId); } catch (_) { /* already released */ }
 
   if (endedGesture?.kind === "connection" && endedGesture.pointerId === event.pointerId) {
     finishConnectionGesture(endedGesture, event);
@@ -4475,9 +4481,11 @@ function finishPointer(event) {
         } else {
           publishDocumentState();
         }
-        setStatus(endedGesture.previewOriginals
-          ? "Dokumentposition geändert · Kanten werden intelligent geroutet"
-          : "Dokumentposition geändert · Kanten live geroutet");
+        setStatus(endedGesture.fixesLayout
+          ? "Manuelles Layout · Alle sichtbaren Positionen und Größen übernommen"
+          : endedGesture.previewOriginals
+            ? "Dokumentposition geändert · Kanten werden intelligent geroutet"
+            : "Dokumentposition geändert · Kanten live geroutet");
       } else if (documentMode) {
         if (endedGesture.previewOriginals) {
           finishPendingStandaloneSmartRoutes();
@@ -4621,6 +4629,11 @@ if (documentEditorHosted) {
     setStatus("Ziel für die neue Verbindung auswählen");
   });
   editTextButton?.addEventListener("click", openTextEditor);
+  // Hosted documents disallow form submission. Close the dialog directly.
+  document.querySelector("#cancelText")?.addEventListener("click", () => {
+    textEditTarget = null;
+    textDialog?.close("cancel");
+  });
   const beginReattach = (endpoint, keyboard) => {
     if (observationMode) return;
     if (!selectedEdgeId) {

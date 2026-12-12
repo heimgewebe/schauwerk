@@ -990,6 +990,7 @@ def test_native_document_node_labels_are_clipped_to_node_box() -> None:
             }
         ]
     }
+    source["schauwerk"] = {"layoutMode": "manual"}
     root = ET.fromstring(
         render_native_editing_document(
             json_canvas_to_editing_document(source, title="Wide node label")
@@ -3389,6 +3390,7 @@ def test_native_document_roman_numeral_run_uses_calibrated_fallback_width() -> N
         ],
         "edges": [],
     }
+    source["schauwerk"] = {"layoutMode": "manual"}
     document = json_canvas_to_editing_document(source, title="Roman numeral fallback")
     assert editing_document_to_json_canvas(document) == source
 
@@ -3751,6 +3753,7 @@ def test_native_document_marks_atomic_glyph_too_wide_for_minimum_font_as_truncat
         ],
         "edges": [],
     }
+    source["schauwerk"] = {"layoutMode": "manual"}
     document = json_canvas_to_editing_document(source, title="Atomic glyph clipping")
     assert editing_document_to_json_canvas(document) == source
 
@@ -3786,6 +3789,7 @@ def test_native_document_canvas_text_fit_marks_unavoidably_truncated_content() -
             }
         ]
     }
+    source["schauwerk"] = {"layoutMode": "manual"}
     document = json_canvas_to_editing_document(source, title="Bounded truncation")
     assert editing_document_to_json_canvas(document) == source
     root = ET.fromstring(render_native_editing_document(document))

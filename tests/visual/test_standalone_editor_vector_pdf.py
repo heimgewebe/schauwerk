@@ -71,7 +71,7 @@ def test_readable_tile_plan_has_finite_limits(tmp_path: Path) -> None:
     output = tmp_path / "editor"
     build_standalone_editor(output)
     source = (output / "app.js").read_text(encoding="utf-8")
-    begin = source.index("function printOverviewMetrics(svg, options) {")
+    begin = source.index("function printOverviewMetrics(")
     end = source.index("/** Only the print copy", begin)
     helper = (output / "canvas-import.js").read_text(encoding="utf-8")
     page_start = helper.index("export function pdfPageGeometry(")
@@ -87,6 +87,10 @@ function svg(bounds, font = 14) {
 }
 const plan = (bounds, size = "A4", targetFont = 9) =>
   planReadableTiles(svg(bounds), {size, marginMm: 5, targetFont});
+const compact = printOverviewMetrics(svg("-25 -25 2293 1573", 24), {size: "A4", marginMm: 5},
+  {width: 5200, height: 3567});
+if (Math.abs(compact.minimumPt - 8.515) > 0.01)
+  throw Error("compact A4 raster text estimate is incorrect");
 const dense = "0 0 1800 1700";
 const a4 = plan(dense);
 const a3 = plan(dense, "A3");
@@ -362,6 +366,38 @@ const wait = async (pred, label) => {
       window.confirm = originalConfirm;
     }
     await wait(() => document.querySelector("#workspace").hidden, "start view");
+    // Import a genuine clipped Canvas. Preserve its geometry, offer the
+    // complete vector version and do not send hidden text to the appendix.
+    const prose = "Sinn ist nicht bloß Nutzen, Erfolg oder Glück. Auch Schmerz und Mühe können als sinnvoll erlebt werden.";
+    const tiny = {type: "text", x: 0, y: 0, width: 140, height: 60, text: prose};
+    document.querySelector("#sourceInput").value = JSON.stringify({
+      nodes: [{...tiny, id: "prose"}, {...tiny, id: "hidden", x: 240, text: prose + " Geheim"}],
+      schauwerk: {layoutMode: "manual"}
+    });
+    document.querySelector("#openPasteButton").click();
+    const clipped = () => document.querySelector("#editorFrame").contentDocument?.querySelector("#nativeDiagram");
+    await wait(() => clipped()?.querySelector('[data-source-id="prose"][data-text-truncated="true"]')
+      && !document.querySelector("#editorFrame").inert, "manual clipped canvas");
+    clipped().classList.add("is-relevance-only");
+    clipped().querySelector('[data-source-id="hidden"]').classList.add("is-muted");
+    const canvasDoc = document.implementation.createHTMLDocument("Clipped canvas");
+    const canvasWindow = {document: canvasDoc, closed: false, focus() {}, print() {}};
+    let warning = "";
+    window.open = () => canvasWindow;
+    window.confirm = text => { warning = text; return true; };
+    try {
+      document.querySelector('[data-export="pdf"]').click();
+      await wait(() => canvasDoc.querySelector(".print-text-appendix article"), "canvas appendix");
+      if (!warning.includes("prose") || warning.includes("hidden")
+          || canvasDoc.querySelector(".print-text-appendix p").textContent !== prose
+          || canvasDoc.querySelectorAll(".print-text-appendix article").length !== 1)
+        throw new Error("Missing Canvas text or hidden text disclosed");
+      document.querySelector("#workspaceCloseButton").click();
+    } finally {
+      window.confirm = originalConfirm;
+      window.open = originalOpen;
+    }
+    await wait(() => document.querySelector("#workspace").hidden, "close manual canvas");
     const fullLabel = "Institutionelle Verantwortung und beteiligungsorientierte Schutzkonzepte im pädagogischen Alltag";
     const fullSummary = ("Verantwortung für nachvollziehbare Entscheidungen und die kontinuierliche Überprüfung von fachlichen Voraussetzungen. ".repeat(3)
       + "Abschlusssatz <wörtlich> und unverändert.").trim();
