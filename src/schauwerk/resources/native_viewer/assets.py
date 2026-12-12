@@ -4339,6 +4339,7 @@ viewport.addEventListener("pointerdown", (event) => {
       kind: "drag",
       pointerId: event.pointerId,
       sourceId,
+      fixesLayout: documentEditorHosted && sourceModel?.source?.schauwerk?.layoutMode !== "manual",
       startX: event.clientX,
       startY: event.clientY,
       startOffset,
@@ -4480,7 +4481,7 @@ function finishPointer(event) {
         } else {
           publishDocumentState();
         }
-        setStatus(sourceModel?.source?.schauwerk?.layoutMode !== "manual"
+        setStatus(endedGesture.fixesLayout
           ? "Manuelles Layout · Alle sichtbaren Positionen und Größen übernommen"
           : endedGesture.previewOriginals
             ? "Dokumentposition geändert · Kanten werden intelligent geroutet"
