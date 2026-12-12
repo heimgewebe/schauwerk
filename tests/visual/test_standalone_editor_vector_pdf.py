@@ -164,6 +164,7 @@ const wait = async (pred, label) => {
 (async () => {
   const input = {
     nodes: [
+      {id: "section", type: "group", x: -20, y: -64, width: 590, height: 284, label: "Gruppe"},
       {id: "start", type: "text", x: 0, y: 0, width: 230, height: 100, text: "Start"},
       {id: "end", type: "text", x: 320, y: 100, width: 230, height: 100, text: "Ziel"}
     ],
@@ -237,6 +238,16 @@ const wait = async (pred, label) => {
       && frame.contentDocument?.querySelector("#canvasFontSize")?.value === "auto"
       && !document.querySelector("#nativeRedoButton").disabled;
   }, "automatic typography undo");
+  // The group is translucent, the cards and the printed page are light.
+  const groupTitle = '[data-canvas-type="group"] > text[data-node-label]';
+  const heading = frame.contentDocument.querySelector(groupTitle);
+  const card = frame.contentDocument.querySelector('[data-source-id="start"] > text');
+  const dark = frame.contentWindow.matchMedia("(prefers-color-scheme: dark)").matches;
+  const ink = getComputedStyle(frame.contentDocument.documentElement).color;
+  const cardInk = getComputedStyle(card).fill;
+  if (dark !== (innerWidth < 500) || cardInk !== "rgb(23, 32, 51)"
+      || getComputedStyle(heading).fill !== (dark ? ink : cardInk))
+    throw new Error("group or card contrast lost in the Canvas viewer");
   const sourceBounds = frame.contentDocument.querySelector("#nativeDiagram").getAttribute("viewBox");
   const previousFrame = frame.getAttribute("src");
   const previousDraft = localStorage.getItem("schauwerk.native-schaubild.draft.v1");
@@ -268,6 +279,10 @@ const wait = async (pred, label) => {
       throw new Error("JSON Canvas unexpectedly received semantic appendix");
     }
     const svg = childDoc.body.querySelector("svg");
+    const paperHeading = svg.querySelector(groupTitle);
+    if (paperHeading?.getAttribute("fill") !== card.getAttribute("fill")
+        || paperHeading.hasAttribute("stroke") || paperHeading.style.fill)
+      throw new Error("screen theme leaked into vector output");
     const originalBounds = sourceBounds.split(/\s+/).map(Number);
     const compactBounds = svg.getAttribute("viewBox").split(/\s+/).map(Number);
     if (!(compactBounds[2] < originalBounds[2] && compactBounds[3] < originalBounds[3])
@@ -621,6 +636,9 @@ const wait = async (pred, label) => {
             cdp("Emulation.setDeviceMetricsOverride", {
                 "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 500,
             })
+            cdp("Emulation.setEmulatedMedia", {"features": [
+                {"name": "prefers-color-scheme", "value": "dark" if width < 500 else "light"},
+            ]})
             cdp("Page.navigate", {"url": f"http://127.0.0.1:{server.server_address[1]}/"})
             outcome = {}
             for _ in range(160):
