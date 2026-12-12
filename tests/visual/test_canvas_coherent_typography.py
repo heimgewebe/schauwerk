@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from schauwerk.visual.native_diagram import (
+    _canvas_balanced_wrap,
     _canvas_markdown_projection,
     render_native_editing_document,
 )
@@ -375,3 +376,34 @@ def test_sinn_single_card_preserves_full_prose_or_marks_fixed_geometry(size):
     fixed = _cards(_render(canvas))[node["id"]]
     assert _box(fixed) == (node["x"], node["y"], 140, 60)
     assert fixed.get("data-text-truncated") == "true"
+
+
+def test_short_latin_line_balance_is_weight_aware_and_bounded():
+    def wrap(value, width, bold=False):
+        return _canvas_balanced_wrap(value, size=24, max_width=width, bold=bold)
+
+    assert wrap("Was lässt etwas verständlich, bedeutsam oder lebenswert werden?", 390) == [
+        "Was lässt etwas", "verständlich, bedeutsam", "oder lebenswert werden?",
+    ]
+    assert wrap("Welt Welt", 125) == ["Welt Welt"]
+    assert wrap("Welt Welt", 125, True) == ["Welt", "Welt"]
+    for value in ("A\u0308 B", "a\u00a0b", "אב", "😀", "W" * 100, ("a " * 28) + "b"):
+        assert wrap(value, 300) is None
+
+
+def test_sinn_a4_overview_fits_the_default_print_target():
+    canvas = json.loads(FIXTURE.read_bytes())
+    for pref in ("auto", 24):
+        canvas["schauwerk"] = {"fontSize": pref}
+        root = _render(canvas)
+        boxes = [_box(g) for g in root.iter(SVG + "g") if g.get("data-canvas-type")]
+        w = max(x + w for x, y, w, h in boxes) - min(x for x, y, w, h in boxes)
+        h = max(y + h for x, y, w, h in boxes) - min(y for x, y, w, h in boxes)
+        # 5 mm margins, print tolerance and conservative rounding at both edges.
+        minimum = min(int(t.get("font-size")) for t in root.iter(SVG + "text"))
+        assert minimum * min(287 / (w + 50), 199.5 / (h + 50)) * 72 / 25.4 >= 9
+        cards = _cards(root)
+        for n in canvas["nodes"]:
+            if n["type"] == "text":
+                lines = ["".join(t.itertext()) for t in cards[n["id"]].findall(SVG + "text")]
+                assert " ".join(lines).split() == n["text"].split()

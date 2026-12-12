@@ -15672,6 +15672,110 @@ def _canvas_wrap_source_line(
         lines[-1] = "".join(fragment)
     return lines, False
 
+# Advance widths in thousandths of an em. Per character take the ceiling
+# of the largest hmtx advance / unitsPerEm for Inter, Liberation Sans,
+# Noto Sans and DejaVu Sans (regular / bold). Keep fallback scripts, long
+# tokens, manual layout and edge fitting on the conservative grapheme path.
+_CANVAS_LATIN = (
+    ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKL'
+    'MNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxy'
+    'z{|}~ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæç'
+    'èéêëìíîïðñòóôõö÷øùúûüýþÿ·–—„“”‚‘’…'
+)
+_CANVAS_NORMAL = dict(zip(_CANVAS_LATIN, (
+    318, 401, 466, 838, 642, 982, 780, 300, 391, 391, 551, 838, 318, 460,
+    318, 372, 637, 637, 637, 637, 646, 637, 637, 637, 637, 637, 337, 337,
+    838, 838, 838, 557, 1016, 690, 687, 731, 771, 667, 611, 778, 752, 339,
+    571, 672, 566, 907, 760, 788, 667, 788, 723, 667, 646, 745, 690, 989,
+    686, 679, 686, 391, 372, 391, 838, 557, 500, 613, 635, 572, 635, 616,
+    371, 635, 634, 278, 278, 580, 278, 975, 634, 612, 635, 635, 413, 528,
+    393, 634, 592, 819, 592, 592, 553, 637, 551, 637, 838, 690, 690, 690,
+    690, 690, 690, 1000, 731, 667, 667, 667, 667, 339, 339, 339, 339, 775,
+    760, 788, 788, 788, 788, 788, 838, 788, 745, 745, 745, 745, 679, 667,
+    631, 613, 613, 613, 613, 613, 613, 982, 572, 616, 616, 616, 616, 278,
+    278, 278, 278, 612, 634, 612, 612, 612, 612, 612, 838, 612, 634, 634,
+    634, 634, 592, 635, 592, 334, 557, 1000, 519, 519, 519, 318, 318, 318,
+    1000,
+), strict=True))
+_CANVAS_BOLD = dict(zip(_CANVAS_LATIN, (
+    349, 457, 552, 838, 696, 1016, 873, 339, 458, 458, 560, 838, 380, 468,
+    380, 413, 696, 696, 696, 696, 696, 696, 696, 696, 696, 696, 400, 400,
+    838, 838, 838, 611, 1017, 774, 763, 740, 831, 684, 684, 821, 837, 389,
+    585, 775, 638, 996, 837, 851, 733, 851, 771, 721, 683, 813, 774, 1104,
+    771, 731, 726, 458, 413, 458, 838, 557, 500, 675, 716, 593, 716, 679,
+    436, 716, 712, 343, 343, 666, 343, 1042, 712, 688, 716, 716, 494, 596,
+    479, 712, 652, 924, 646, 652, 583, 712, 551, 712, 838, 774, 774, 774,
+    774, 774, 774, 1085, 740, 684, 684, 684, 684, 389, 389, 389, 389, 838,
+    837, 851, 851, 851, 851, 851, 838, 851, 813, 813, 813, 813, 731, 738,
+    720, 675, 675, 675, 675, 675, 675, 1048, 593, 679, 679, 679, 679, 343,
+    343, 343, 343, 688, 712, 688, 688, 688, 688, 688, 838, 688, 712, 712,
+    712, 712, 652, 716, 652, 380, 557, 1000, 658, 658, 658, 380, 380, 380,
+    1002,
+), strict=True))
+
+
+def _canvas_balanced_wrap(
+    value: str, *, size: int, max_width: float, bold: bool,
+) -> list[str] | None:
+    """Balance short Latin lines without changing words or explicit breaks."""
+    words = value.split(" ")
+    if len(words) > 28 or not all(words):
+        return None
+    advances = _CANVAS_BOLD if bold else _CANVAS_NORMAL
+    if not all(c in advances for c in value):
+        return None
+    # Reserve 5% for shaping, weight interpolation and renderer differences.
+    budget = max_width * 1000 / (size * 1.05)
+    widths = [sum(map(advances.__getitem__, word)) for word in words]
+    if max(widths) > budget:
+        return None
+    count = len(words)
+    # Minimize line count first, then raggedness. Retain one break per
+    # suffix. At most 406 transitions per line, no document-text cache.
+    best = [(count + 1, math.inf, count)] * count + [(0, 0.0, count)]
+    for start in range(count - 1, -1, -1):
+        used = 0
+        for end in range(start + 1, count + 1):
+            used += widths[end - 1]
+            if used > budget:
+                break
+            lines, cost, _ = best[end]
+            penalty = (budget - used) ** 2 * (0.82 if end == count else 1)
+            best[start] = min(best[start], (lines + 1, cost + penalty, end))
+            used += advances[" "]
+    result = []
+    start = 0
+    while start < count:
+        end = best[start][2]
+        result.append(" ".join(words[start:end]))
+        start = end
+    return result
+
+
+def _canvas_balanced_lines(
+    value: str, strong: tuple[tuple[int, int], ...], *, size: int, max_width: float, max_lines: int,
+) -> list[tuple[str, bool]] | None:
+    """Retain paragraph gaps and the conservative path for any unsupported card."""
+    if len(value) > 512 or "\r" in value:
+        return None
+    lines: list[tuple[str, bool]] = []
+    offset = 0
+    gap = False
+    for line in value.split("\n"):
+        if line:
+            # Include inline emphasis in the envelope of its whole source line.
+            bold = any(a < offset + len(line) and b > offset for a, b in strong)
+            wrapped = _canvas_balanced_wrap(line, size=size, max_width=max_width, bold=bold)
+            if not wrapped or len(lines) + len(wrapped) > max_lines:
+                return None
+            lines.extend((s, gap and i == 0) for i, s in enumerate(wrapped))
+            gap = False
+        elif lines:
+            gap = True
+        offset += len(line) + 1
+    return lines
+
+
 def _canvas_adaptive_lines(
     value: str, *, size: int, max_width: float, max_lines: int
 ) -> tuple[list[tuple[str, bool]], bool]:
@@ -15879,6 +15983,7 @@ def _canvas_text_layout(
     max_bytes: int,
     preferred_size: int = CANVAS_DEFAULT_FONT_SIZE,
     fixed_size: bool = False,
+    strong: tuple[tuple[int, int], ...] | None = None,
 ) -> _CanvasTextLayout:
     """Fit Canvas text to a preferred size inside unchanged explicit geometry."""
 
@@ -16009,12 +16114,17 @@ def _canvas_text_layout(
         else range(intact_word_size, min_size - 1, -1)
     )
     for size in candidate_sizes:
-        wrapped, wrapped_truncated = _canvas_adaptive_lines(
-            value,
-            size=size,
-            max_width=max_width,
-            max_lines=effective_max_lines,
-        )
+        wrapped = None
+        if fixed_size and strong is not None and not grapheme_truncated:
+            wrapped = _canvas_balanced_lines(
+                value, strong, size=size, max_width=max_width, max_lines=effective_max_lines,
+            )
+        if wrapped is None:
+            wrapped, wrapped_truncated = _canvas_adaptive_lines(
+                value, size=size, max_width=max_width, max_lines=effective_max_lines,
+            )
+        else:
+            wrapped_truncated = False
         candidate = _canvas_position_adaptive_lines(wrapped, size=size)
         candidate_truncated = wrapped_truncated or grapheme_truncated
         candidate_size = size
@@ -16221,12 +16331,12 @@ def _canvas_coherent_geometry(
 ) -> list[Mapping[str, Any]] | None:
     """Fit visible cards inside monotonic envelopes, preserving source geometry."""
     peers = [
-        (node, _canvas_plain_markdown(str(node.get("label", ""))))
+        (node, *_canvas_markdown_projection(str(node.get("label", ""))))
         for node in nodes if node["type"] == "text"
     ]
     widths: dict[tuple[int, int], int] = {}
     heights: dict[str, int] = {}
-    for node, label in peers:
+    for node, label, _ in peers:
         key = (int(node["width"]), int(node["height"]))
         longest = max(
             (_estimated_canvas_wrap_width(word, size=size) for word in label.split()),
@@ -16241,14 +16351,14 @@ def _canvas_coherent_geometry(
     x_growth = _canvas_expand_axis([
         (int(node["x"]), int(node["x"]) + int(node["width"]),
          widths[(int(node["width"]), int(node["height"]))])
-        for node, _ in peers
+        for node, _, _ in peers
     ])
 
     def mapped(point: int, growth: Mapping[int, int]) -> int:
         return point + sum(delta for at, delta in growth.items() if at <= point)
 
     clearance = max(5, (size + 2) // 3 + 2)
-    for node, label in peers:
+    for node, label, strong in peers:
         key = (int(node["width"]), int(node["height"]))
         x = int(node["x"])
         actual_width = (
@@ -16260,7 +16370,7 @@ def _canvas_coherent_geometry(
             label, actual_width - 28,
             _CANVAS_MAX_NODE_TEXT_LINES * (size + 4 + max(6, size // 2)) + size + 12 + clearance,
             max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
-            preferred_size=size, fixed_size=True,
+            preferred_size=size, fixed_size=True, strong=strong,
         )
         if layout.truncated:
             return None
@@ -16273,7 +16383,7 @@ def _canvas_coherent_geometry(
     y_growth = _canvas_expand_axis([
         (int(node["y"]), int(node["y"]) + int(node["height"]),
          heights[str(node["id"])])
-        for node, _ in peers
+        for node, _, _ in peers
     ])
     result = []
     for node in nodes:
@@ -16310,22 +16420,23 @@ def _canvas_shared_typography(
     candidates = sorted(CANVAS_FONT_SIZES) if automatic else [int(preference)]
     text_nodes = [node for node in nodes if node["type"] == "text"]
     original = None
+    labels = [(node, *_canvas_markdown_projection(str(node.get("label", ""))))
+              for node in text_nodes]
     for size in reversed(candidates):
         if all(
             not _canvas_text_layout(
-                _canvas_plain_markdown(str(node.get("label", ""))),
-                int(node["width"]) - 28, int(node["height"]),
+                label, int(node["width"]) - 28, int(node["height"]),
+                strong=None if manual else strong,
                 max_lines=_CANVAS_MAX_NODE_TEXT_LINES, max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
                 preferred_size=size, fixed_size=True,
             ).truncated
-            for node in text_nodes
+            for node, label, strong in labels
         ):
             original = (size, nodes)
             break
     if manual:
         return original
-    # Preserve an already comfortably readable original in automatic mode.
-    # Selecting a fixed font size must not disable compact adaptive geometry.
+    # Keep an already readable source layout stable.
     if automatic and original is not None and original[0] >= CANVAS_DEFAULT_FONT_SIZE:
         return original
 
@@ -16356,11 +16467,29 @@ def _canvas_shared_typography(
         len(str(node.get("label", ""))) <= 512 for node in text_nodes
     ) and sum(len(str(node.get("label", ""))) for node in text_nodes) <= 8192
     factors = (1.0, 1.15, 1.3, 1.45, 1.6) if search_widths else (1.0,)
+    winner = None
     for size in candidates:
         for factor in factors:
             geometry = _canvas_coherent_geometry(nodes, size, width_factor=factor)
             if geometry is not None:
                 consider(size, geometry)
+                score = options[-1][0]
+                if winner is None or score > winner[0]:
+                    winner = (score, size, factor, geometry)
+    if search_widths and winner is not None:
+        # A small change at a word boundary can save an entire row. Spend
+        # at most four extra probes near the best coarse A4 candidate.
+        _, size, factor, geometry = winner
+        w, h = extent(geometry, "x", "width"), extent(geometry, "y", "height")
+        ratio = 287 / 200 if w >= h else 200 / 287
+        step = 0.15 if w + 48 < ratio * (h + 48) else -0.15
+        for _ in range(4):
+            step /= 2
+            if not factors[0] <= factor + step <= factors[-1]:
+                break
+            refined = _canvas_coherent_geometry(nodes, size, width_factor=factor + step)
+            if refined is not None:
+                consider(size, refined)
     if not options:
         # Retain complete original text, or the expanded-width path for an
         # exceptional document when the compact width candidates cannot fit.
@@ -16372,11 +16501,14 @@ def _canvas_shared_typography(
                 return size, geometry
         return None
     best_score = max(option[0] for option in options)
-    # Prefer the source orientation and smaller envelopes/cards when the
-    # effective fitted font sizes are nearly identical.
+    # Only switch orientation for a material gain. Within that orientation,
+    # avoid sacrificing legibility to a slightly smaller envelope.
+    same = [o for o in options if not o[1] and o[0] >= 0.95 * best_score]
+    finalists = same or options
+    best_fit = max(o[0] for o in finalists)
     _, _, _, _, size, geometry = min(
-        (option for option in options if option[0] >= 0.95 * best_score),
-        key=lambda option: (option[1], option[2], option[3], -option[0], -option[4]),
+        (o for o in finalists if o[0] >= 0.99 * best_fit),
+        key=lambda o: (o[2], o[3], -o[0], -o[4]),
     )
     return size, geometry
 
@@ -16712,6 +16844,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             max_lines=node_line_budget,
             max_bytes=node_text_byte_budget,
             fixed_size=coherent and node_type == "text",
+            strong=strong_ranges if not manual else None,
             # A group is a container, not an empty text box.
             preferred_size=(
                 shared_size if coherent and node_type == "text"
