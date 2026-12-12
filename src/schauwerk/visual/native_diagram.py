@@ -16193,15 +16193,15 @@ def _canvas_expand_axis(
 
 def _canvas_coherent_geometry(
     nodes: list[Mapping[str, Any]], size: int, *,
-    width_factor: float = 1.0, compact: bool = False,
+    width_factor: float = 1.0, compact: bool = True,
 ) -> list[Mapping[str, Any]] | None:
-    """Derive valid presentation geometry without changing explicit source coordinates."""
+    """Fit visible cards inside monotonic envelopes, preserving source geometry."""
     peers = [
         (node, _canvas_plain_markdown(str(node.get("label", ""))))
         for node in nodes if node["type"] == "text"
     ]
     widths: dict[tuple[int, int], int] = {}
-    heights: dict[tuple[int, int], int] = {}
+    heights: dict[str, int] = {}
     for node, label in peers:
         key = (int(node["width"]), int(node["height"]))
         longest = max(
@@ -16241,15 +16241,14 @@ def _canvas_coherent_geometry(
         if layout.truncated:
             return None
         needed = layout.lines[-1][1] + clearance if layout.lines else 0
-        # A compact card occupies only its peer-class minimum inside its
-        # monotonically expanded envelope, not every unrelated inserted band.
-        minimum_height = key[1] if not compact or not label else size + 22
-        heights[key] = max(
-            heights.get(key, minimum_height), minimum_height, needed + (4 if compact else 0),
-        )
+        # Shared typography and aligned widths do not require equal heights.
+        # Each visible card needs only its own wrapped text and safety padding.
+        # Preserve the original height of intentionally empty cards.
+        minimum_height = size + 22 if layout.lines else key[1]
+        heights[str(node["id"])] = max(minimum_height, needed + 4)
     y_growth = _canvas_expand_axis([
         (int(node["y"]), int(node["y"]) + int(node["height"]),
-         heights[(int(node["width"]), int(node["height"]))])
+         heights[str(node["id"])])
         for node, _ in peers
     ])
     result = []
@@ -16261,9 +16260,10 @@ def _canvas_coherent_geometry(
         if (abs(left) > MAX_NATIVE_ABS_COORDINATE or abs(top) > MAX_NATIVE_ABS_COORDINATE
                 or right - left > MAX_NATIVE_DIMENSION or bottom - top > MAX_NATIVE_DIMENSION):
             return None
-        if compact and node["type"] == "text":
+        if node["type"] == "text":
             key = (int(node["width"]), int(node["height"]))
-            target_w, target_h = widths[key], heights[key]
+            target_w = widths[key] if compact else right - left
+            target_h = heights[str(node["id"])]
             if target_w > right - left or target_h > bottom - top:
                 return None
             left += (right - left - target_w) // 2
@@ -16300,52 +16300,58 @@ def _canvas_shared_typography(
             break
     if manual:
         return original
-    # Keep an already comfortably readable explicit arrangement. A new
-    # automatic layout is only necessary when common text would be too small.
-    if original is not None and (not automatic or original[0] >= CANVAS_DEFAULT_FONT_SIZE):
+    # Preserve an already comfortably readable original in automatic mode.
+    # Selecting a fixed font size must not disable compact adaptive geometry.
+    if automatic and original is not None and original[0] >= CANVAS_DEFAULT_FONT_SIZE:
         return original
 
-    # Compare against a constant paper-shaped viewport in the source
-    # orientation, including the native SVG's 88-unit outer safety margin.
-    # This prevents a landscape diagram becoming a tall, sparse portrait
-    # just to obtain a bigger number in the font-size attribute.
-    paper_w, paper_h = (math.sqrt(2), 1.0) if width >= height else (1.0, math.sqrt(2))
-    options: list[tuple[float, int, int, list[Mapping[str, Any]]]] = []
+    # Score the actual paper orientation, including the SVG safety margin.
+    # A portrait candidate is allowed, but a comparable landscape candidate
+    # should not cause an unnecessary format change (and vice versa).
+    source_landscape = width >= height
+    options: list[tuple[float, bool, int, int, int, list[Mapping[str, Any]]]] = []
 
     def consider(size: int, geometry: list[Mapping[str, Any]]) -> None:
         w, h = extent(geometry, "x", "width"), extent(geometry, "y", "height")
-        if automatic and (w >= h) != (width >= height):
-            return
+        landscape = w >= h
+        paper_w, paper_h = (math.sqrt(2), 1.0) if landscape else (1.0, math.sqrt(2))
         fit = min(paper_w / (w + 176), paper_h / (h + 176))
-        options.append((size * fit, w * h, size, geometry))
+        card_area = sum(
+            int(n["width"]) * int(n["height"]) for n in geometry if n["type"] == "text"
+        )
+        options.append((size * fit, landscape != source_landscape, w * h, card_area,
+                        size, geometry))
 
-    if original is not None:
+    if automatic and original is not None:
         consider(*original)
-    # Bound candidate search on larger / exceptional documents. Their established
-    # full-text geometry path remains available, without multiplying probe work.
-    compact = automatic and len(nodes) <= 64 and all(
+    # Search a bounded set of widths for both fixed and automatic fonts.
+    # Large documents still get individually fitted heights without multiplying
+    # the number of text layout probes.
+    search_widths = len(nodes) <= 64 and all(
         len(str(node.get("label", ""))) <= 512 for node in text_nodes
     ) and sum(len(str(node.get("label", ""))) for node in text_nodes) <= 8192
-    factors = (1.0, 1.3, 1.6) if compact else (1.0,)
+    factors = (1.0, 1.15, 1.3, 1.45, 1.6) if search_widths else (1.0,)
     for size in candidates:
         for factor in factors:
-            geometry = _canvas_coherent_geometry(
-                nodes, size, width_factor=factor, compact=compact,
-            )
+            geometry = _canvas_coherent_geometry(nodes, size, width_factor=factor)
             if geometry is not None:
                 consider(size, geometry)
     if not options:
-        # Keep complete text even when the source orientation is impossible.
+        # Retain complete original text, or the expanded-width path for an
+        # exceptional document when the compact width candidates cannot fit.
+        if original is not None:
+            return original
         for size in reversed(candidates):
-            geometry = _canvas_coherent_geometry(nodes, size)
+            geometry = _canvas_coherent_geometry(nodes, size, compact=False)
             if geometry is not None:
                 return size, geometry
         return None
     best_score = max(option[0] for option in options)
-    # Near-identical physical readability does not justify much larger diagrams.
-    _, _, size, geometry = min(
+    # Prefer the source orientation and smaller envelopes/cards when the
+    # effective fitted font sizes are nearly identical.
+    _, _, _, _, size, geometry = min(
         (option for option in options if option[0] >= 0.95 * best_score),
-        key=lambda option: (option[1], -option[0], -option[2]),
+        key=lambda option: (option[1], option[2], option[3], -option[0], -option[4]),
     )
     return size, geometry
 

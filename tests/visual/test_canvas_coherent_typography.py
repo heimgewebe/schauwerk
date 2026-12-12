@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -57,7 +58,7 @@ def _sizes(cards):
     }
 
 
-@pytest.mark.parametrize("size", ["auto", 16, 20, 24])
+@pytest.mark.parametrize("size", ["auto", 12, 14, 16, 18, 20, 24])
 def test_original_sinn_canvas_has_coherent_typography_and_nonoverlapping_cards(size):
     raw = FIXTURE.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == DIGEST
@@ -77,6 +78,16 @@ def test_original_sinn_canvas_has_coherent_typography_and_nonoverlapping_cards(s
     if isinstance(size, int):
         assert sizes == {size}
     assert all(item.get("data-text-truncated") is None for item in cards.values())
+    _assert_sinn_titles(cards)
+    for item in cards.values():
+        _, y, _, height = _box(item)
+        lines = item.findall(SVG + "text")
+        font = int(lines[0].get("font-size"))
+        # Allow normal descent and four-pixel safety padding, not the height
+        # of an unrelated taller peer or a whole unused line.
+        bottom = height - (max(float(t.get("y")) for t in lines) - y)
+        assert 0 < bottom <= max(5, (font + 2) // 3 + 2) + 4
+    assert len(root.findall(f".//{SVG}g[@data-source-kind='edge']")) == 21
     boxes = [_box(item) for item in cards.values()]
     assert not any(_overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
     for group in root.iter(SVG + "g"):
@@ -114,7 +125,7 @@ def test_long_peer_expands_instead_of_shrinking_and_reroutes():
     cards = _cards(root)
     assert _sizes(cards) == {20}
     a, b = _box(cards["a"]), _box(cards["b"])
-    assert a[3] == b[3] and b[3] > 45
+    assert a[3] < b[3] and b[3] > 45
     assert b[1] >= a[1] + a[3] + 10
     assert not any(item.get("data-text-truncated") for item in cards.values())
     path = root.find(f".//{SVG}g[@data-source-id='e']/{SVG}path")
@@ -140,7 +151,7 @@ def test_shared_typography_measures_more_than_64_lines(size):
         assert _sizes(cards) == {size}
     assert cards["long"].get("data-text-truncated") is None
     assert [t.text for t in cards["long"].findall(SVG + "text")] == ["Line"] * 100
-    assert _box(cards["long"])[3] == _box(cards["peer"])[3]
+    assert _box(cards["long"])[3] > _box(cards["peer"])[3]
 
 
 # Acceptance oracle is deliberately independent of the inference algorithm.
@@ -170,24 +181,7 @@ SINN_TITLES = {
 }
 
 
-def test_sinn_auto_layout_is_compact_landscape_and_plain_text_is_not_a_heading():
-    raw = FIXTURE.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == DIGEST
-    canvas = json.loads(raw)
-    root = _render(canvas)
-    cards = _cards(root)
-    boxes = [_box(item) for item in cards.values()]
-    groups = [n for n in canvas["nodes"] if n["type"] == "group"]
-    all_boxes = [
-        _box(item) for item in root.iter(SVG + "g")
-        if item.get("data-canvas-type") in ("text", "group")
-    ]
-    width = max(x + w for x, y, w, h in all_boxes) - min(x for x, y, w, h in all_boxes)
-    height = max(y + h for x, y, w, h in all_boxes) - min(y for x, y, w, h in all_boxes)
-    assert width > height
-    assert width * height < 1875 * 1888
-    assert max(_box(cards[n["id"]])[3] for n in canvas["nodes"]
-               if n["type"] == "text" and n["height"] == 144) < 200
+def _assert_sinn_titles(cards):
     # Catch both sides of the regression, not merely the absence of false bold.
     assert set(cards) == set(SINN_TITLES) | {"db037f73b7296922"}
     for node_id, card in cards.items():
@@ -205,6 +199,40 @@ def test_sinn_auto_layout_is_compact_landscape_and_plain_text_is_not_a_heading()
         assert not any(
             t.get("font-weight") == "700" for t in card.iter(SVG + "tspan")
         ), node_id
+
+
+def test_sinn_fixed_font_choices_improve_effective_a4_readability():
+    """Nominally larger type must not become smaller when fitted on A4."""
+    canvas = json.loads(FIXTURE.read_bytes())
+    previous = 0.0
+    for size in (12, 14, 16, 18, 20, 24):
+        canvas["schauwerk"] = {"fontSize": size}
+        root = _render(canvas)
+        width, height = map(float, root.get("viewBox").split()[-2:])
+        paper = (math.sqrt(2), 1.0) if width >= height else (1.0, math.sqrt(2))
+        effective = size * min(paper[0] / width, paper[1] / height)
+        assert effective > previous, (size, effective, previous)
+        previous = effective
+
+
+def test_sinn_auto_layout_is_compact_landscape():
+    raw = FIXTURE.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == DIGEST
+    canvas = json.loads(raw)
+    root = _render(canvas)
+    cards = _cards(root)
+    boxes = [_box(item) for item in cards.values()]
+    groups = [n for n in canvas["nodes"] if n["type"] == "group"]
+    all_boxes = [
+        _box(item) for item in root.iter(SVG + "g")
+        if item.get("data-canvas-type") in ("text", "group")
+    ]
+    width = max(x + w for x, y, w, h in all_boxes) - min(x for x, y, w, h in all_boxes)
+    height = max(y + h for x, y, w, h in all_boxes) - min(y for x, y, w, h in all_boxes)
+    assert width > height
+    assert width * height < 1875 * 1888
+    assert max(_box(cards[n["id"]])[3] for n in canvas["nodes"]
+               if n["type"] == "text" and n["height"] == 144) < 200
     for group in root.iter(SVG + "g"):
         if group.get("data-canvas-type") == "group":
             assert all(t.get("font-weight") == "700" for t in group.findall(SVG + "text"))
@@ -212,9 +240,10 @@ def test_sinn_auto_layout_is_compact_landscape_and_plain_text_is_not_a_heading()
     assert len(groups) == 5
 
 
-def test_manual_mode_preserves_source_geometry_even_when_font_cannot_fit():
+@pytest.mark.parametrize("size", ["auto", 12, 14, 16, 18, 20, 24])
+def test_manual_mode_preserves_source_geometry_even_when_font_cannot_fit(size):
     canvas = json.loads(FIXTURE.read_bytes())
-    canvas["schauwerk"] = {"fontSize": 24, "layoutMode": "manual"}
+    canvas["schauwerk"] = {"fontSize": size, "layoutMode": "manual"}
     root = _render(canvas)
     cards = _cards(root)
     assert root.get("data-canvas-geometry") is None
