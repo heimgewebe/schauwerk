@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -75,6 +74,18 @@ def test_original_sinn_canvas_has_coherent_typography_and_nonoverlapping_cards(s
     assert len(leaves) == 12
     sizes = _sizes(cards)
     assert len(sizes) == 1, sizes
+    captions = {g.get("data-source-id"): g for g in root.iter(SVG + "g")
+                if g.get("data-canvas-type") == "group"}
+    assert len(captions) == 5
+    assert _sizes(captions) == sizes
+    for group in captions.values():
+        assert not group.get("data-text-truncated")
+        x, y, w, h = _box(group)
+        bottom = max(int(t.get("y")) for t in group.findall(SVG + "text"))
+        assert bottom + (max(sizes) + 2) // 3 < min(
+            Y for X, Y, W, H in map(_box, cards.values())
+            if x <= X < x + w and y <= Y < y + h
+        )
     if isinstance(size, int):
         assert sizes == {size}
     assert all(item.get("data-text-truncated") is None for item in cards.values())
@@ -208,9 +219,13 @@ def test_sinn_fixed_font_choices_improve_effective_a4_readability():
     for size in (12, 14, 16, 18, 20, 24):
         canvas["schauwerk"] = {"fontSize": size}
         root = _render(canvas)
-        width, height = map(float, root.get("viewBox").split()[-2:])
-        paper = (math.sqrt(2), 1.0) if width >= height else (1.0, math.sqrt(2))
-        effective = size * min(paper[0] / width, paper[1] / height)
+        # No protruding routes in this fixture. Approximate the compact
+        # download bounds (24 per side) instead of measuring the viewport.
+        boxes = [_box(g) for g in root.iter(SVG + "g") if g.get("data-canvas-type")]
+        width = max(x + w for x, y, w, h in boxes) - min(x for x, y, w, h in boxes) + 48
+        height = max(y + h for x, y, w, h in boxes) - min(y for x, y, w, h in boxes) + 48
+        assert width > height
+        effective = size * min(287 / width, 200 / height) * 72 / 25.4
         assert effective > previous, (size, effective, previous)
         previous = effective
 
@@ -344,3 +359,19 @@ def test_inferred_heading_wraps_as_heading_but_list_items_remain_normal():
     assert heading == "Dimensionen des Verstehens"
     assert normal == "- Wahrnehmung - Kohärenz"
     assert len([t for t in texts if t.get("font-weight") == "700"]) > 1
+
+
+@pytest.mark.parametrize("size", ["auto", 12, 14, 16, 18, 20, 24])
+def test_sinn_single_card_preserves_full_prose_or_marks_fixed_geometry(size):
+    nodes = json.loads(FIXTURE.read_bytes())["nodes"]
+    node = next(n for n in nodes if n["id"] == "db037f73b7296922")
+    node.update(width=140, height=60)
+    canvas = {"nodes": [node], "edges": [], "schauwerk": {"fontSize": size}}
+    card = _cards(_render(canvas))[node["id"]]
+    assert not card.get("data-text-truncated")
+    actual = "".join(t.text or "" for t in card.findall(SVG + "text"))
+    assert "".join(actual.split()) == "".join(node["text"].split())
+    canvas["schauwerk"]["layoutMode"] = "manual"
+    fixed = _cards(_render(canvas))[node["id"]]
+    assert _box(fixed) == (node["x"], node["y"], 140, 60)
+    assert fixed.get("data-text-truncated") == "true"

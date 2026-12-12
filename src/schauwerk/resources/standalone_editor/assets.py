@@ -1103,7 +1103,7 @@ body.schaubild-vector-print .print-text-appendix h3 {
   font-size: 1.05em;
   margin: 0 0 4px;
 }
-body.schaubild-vector-print .print-text-appendix p { margin: 0 0 6px; }
+body.schaubild-vector-print .print-text-appendix p { margin: 0 0 6px; white-space: pre-wrap; }
 body.schaubild-vector-print .print-tile-pages { display: none; }
 body.schaubild-vector-print-tiled > svg { display: none; }
 body.schaubild-vector-print-tiled .print-tile-pages { display: block; }
@@ -3813,7 +3813,7 @@ async function rebuildSemanticPrintLayout(useProfile) {
   }
 }
 
-async function renderedImageToPdfBlob(imageBlob) {
+async function renderedImageToPdfBlob(imageBlob, measure = null) {
   const options = readPdfOptions();
   const canvas = await renderedImageToRasterCanvas(imageBlob);
   const prefix = "data:image/jpeg;base64,";
@@ -3822,6 +3822,7 @@ async function renderedImageToPdfBlob(imageBlob) {
     throw new Error("PDF-Rasterbild konnte nicht erzeugt werden.");
   }
   const bytes = Uint8Array.from(atob(jpeg.slice(prefix.length)), (char) => char.charCodeAt(0));
+  if (measure) measure(canvas, options);
   return jpegToPdfBlob(bytes, canvas.width, canvas.height, options);
 }
 
@@ -3962,12 +3963,18 @@ async function exportNative(format) {
   if (liveSvg !== null) {
     try {
       const svgBlob = new Blob([liveSvg], { type: "image/svg+xml;charset=utf-8" });
-      const result = format === "pdf" ? await renderedImageToPdfBlob(svgBlob)
+      let paperSize = "";
+      const measure = (canvas, options) => {
+        const svg = new DOMParser().parseFromString(liveSvg, "image/svg+xml").documentElement;
+        const minimum = printOverviewMetrics(svg, options, canvas)?.minimumPt;
+        if (minimum) paperSize = " · Kleinste Schrift ca. " + minimum.toFixed(1).replace(".", ",") + " pt";
+      };
+      const result = format === "pdf" ? await renderedImageToPdfBlob(svgBlob, measure)
         : format === "png" ? await renderedImageToPngBlob(svgBlob) : svgBlob;
       if (requestedVersion !== exportRequestVersion) return;
       prepareDownload(result, requestedTitle + "." + format, format.toUpperCase());
       setStatus(format === "pdf"
-        ? "PDF aus aktueller nativer Darstellung bereit"
+        ? "PDF aus aktueller nativer Darstellung bereit" + paperSize
         : format === "png" ? "PNG aus aktueller nativer Darstellung bereit"
         : currentNativeCanvas
           ? "SVG aus aktuellem Canvas-Dokument bereit"
@@ -4013,7 +4020,9 @@ function printProtectedBoxes(svg) {
     for (const group of [svg, ...svg.querySelectorAll("g[data-source-kind][data-source-id]")]) {
       if (strict && group.classList.contains("is-muted")) continue;
       const kind = group === svg ? "document" : group.dataset.sourceKind;
-      const items = kind === "node" ? [group]
+      // A Canvas group is a spanning background. Protect its caption, not
+      // the entire envelope, so it need not occupy a redundant appendix page.
+      const items = kind === "node" && group.dataset.canvasType !== "group" ? [group]
         : [...group.children].filter(element => element.localName === "text");
       for (const [index, element] of items.entries()) {
         const matrix = element.getScreenCTM();
@@ -4038,12 +4047,12 @@ function printProtectedBoxes(svg) {
 
 /** Estimate nominal text size on the one-page vector overview.
  * Use the same physical page box as the print stylesheet (.5mm tolerance). */
-function printOverviewMetrics(svg, options) {
+function printOverviewMetrics(svg, options, raster = null) {
   const bounds = (svg.getAttribute("viewBox") || "").trim()
     .split(/[\s,]+/).map(Number);
   if (bounds.length !== 4 || !bounds.every(Number.isFinite)
       || bounds[2] <= 0 || bounds[3] <= 0) return null;
-  const page = pdfPageGeometry(bounds[2], bounds[3], options);
+  const page = pdfPageGeometry(raster?.width || bounds[2], raster?.height || bounds[3], options);
   const strict = svg.classList.contains("is-relevance-only");
   let sourceFont = Infinity;
   for (const element of svg.querySelectorAll("text")) {
@@ -4051,8 +4060,12 @@ function printOverviewMetrics(svg, options) {
     const size = Number(element.getAttribute("font-size"));
     if (Number.isFinite(size) && size > 0) sourceFont = Math.min(sourceFont, size);
   }
-  const fit = Math.min(page.contentWidth / bounds[2],
-    (page.contentHeight - .5 * 72 / 25.4) / bounds[3]);
+  // The compact export viewBox is the source coordinate system. The JPEG
+  // is placed at its rounded pixel aspect ratio, without the CSS print inset.
+  const fit = raster
+    ? Math.min(page.contentWidth / raster.width, page.contentHeight / raster.height)
+      * Math.min(raster.width / bounds[2], raster.height / bounds[3])
+    : Math.min(page.contentWidth / bounds[2], (page.contentHeight - .5 * 72 / 25.4) / bounds[3]);
   return { bounds, page, sourceFont: Number.isFinite(sourceFont) ? sourceFont : null,
     minimumPt: Number.isFinite(sourceFont) ? sourceFont * fit : null };
 }
@@ -4205,14 +4218,15 @@ function buildReadableTiles(printDocument, vector, plan) {
   return host;
 }
 
-/** Complement only incomplete semantic text; never change the live graph. */
+/** Complement only incomplete visible text, without changing the live graph. */
 function buildPrintTextAppendix(printDocument, vector, representation) {
   return buildPrintTextAppendixWithCoverage(printDocument, vector, representation, []);
 }
 
 function buildPrintTextAppendixWithCoverage(printDocument, vector, representation, uncovered) {
-  if (!representation || !Array.isArray(representation.nodes)
-      || !Array.isArray(representation.edges)) return null;
+  const canvas = representation?.canvas;
+  if (!canvas && (!Array.isArray(representation?.nodes)
+      || !Array.isArray(representation?.edges))) return null;
   const comparable = (value) => String(value ?? "").replace(/\s/gu, "");
   const complete = (value, element) => comparable(value) === comparable(element?.textContent);
   // Standard cards emit a 700-weight kind badge before the actual title;
@@ -4245,6 +4259,24 @@ function buildPrintTextAppendixWithCoverage(printDocument, vector, representatio
     section.appendChild(article);
   };
   const split = new Set(uncovered.map(b => b.kind + ":" + b.id));
+  if (canvas) {
+    // Match the exact rendered kind and ID. Never recover a hidden caption
+    // from the source in relevance-only mode. Markdown is literal text here.
+    const supplement = (kind, item, value, name) => {
+      const key = kind + ":" + item.id;
+      const group = groups.get(key);
+      if (value && group && (split.has(key) || group.dataset.textTruncated === "true")) {
+        add(kind, item.id, name + " · " + item.id, value);
+      }
+    };
+    for (const item of canvas.nodes || []) {
+      const value = item.type === "file" ? item.file : item.type === "link" ? item.url
+        : item.type === "group" ? item.label : item.text;
+      supplement("node", item, value, item.type === "group" ? "Gruppe" : "Karte");
+    }
+    for (const item of canvas.edges || []) supplement("edge", item, item.label, "Verbindung");
+    return section.children.length > 1 ? section : null;
+  }
   if (split.has("document:") || !complete(representation.title, textAt(vector, "750"))
       || !complete(representation.purpose, textAt(vector, "400"))) {
     add("document", representation.id, representation.title, representation.purpose);
@@ -4359,9 +4391,8 @@ function printNativeVectorPdf() {
   svg.setAttribute("width", "100%");
   svg.removeAttribute("height");
   printDocument.body.appendChild(svg);
-  // Bind the appendix to the successfully rendered semantic source, not a
-  // pending content edit or the independent JSON Canvas document.
-  const representation = renderedRepresentation;
+  // Resolve both appendices now, before another edit can replace the source.
+  const representation = currentNativeCanvas ? { canvas: currentNativeCanvas } : renderedRepresentation;
   const appendix = buildPrintTextAppendix(printDocument, svg, representation);
   if (appendix) printDocument.body.appendChild(appendix);
   const readablePlan = planReadableTiles(svg, {
@@ -4432,12 +4463,17 @@ function printNativeVectorPdf() {
   }
   if (appendix) {
     instruction.textContent += " Abgekürzte Inhalte stehen vollständig im Textanhang.";
+    if (representation.canvas) {
+      const ids = [...appendix.querySelectorAll("article")].map(article => article.dataset.sourceId);
+      instruction.textContent += " Betroffen: " + ids.slice(0, 8).join(", ")
+        + (ids.length > 8 ? " und " + (ids.length - 8) + " weitere." : ".");
+    }
   }
   const stylesheet = printDocument.createElement("link");
   stylesheet.rel = "stylesheet";
   stylesheet.href = new URL("styles.css", window.location.href).href;
   const print = () => {
-    if (printWindow.closed || readablePlan) return;
+    if (printWindow.closed || readablePlan || (representation?.canvas && appendix)) return;
     try {
       printWindow.focus();
       printWindow.print();
@@ -4460,6 +4496,22 @@ function exportDiagram(format) {
     setStatus("Druckoptionen geändert · Drucklayout neu berechnen oder Standardlayout wählen");
     document.querySelector("#semanticPrintButton").closest("details")?.setAttribute("open", "");
     return;
+  }
+  if (format === "pdf" && activeEngine === "native" && currentNativeCanvas
+      && editorReady && !nativeCanvasRenderStale) {
+    const svg = elements.frame.contentDocument?.querySelector("#nativeDiagram");
+    const strict = svg?.classList.contains("is-relevance-only");
+    const shortened = [...(svg?.querySelectorAll('g[data-text-truncated="true"]') || [])]
+      .filter(group => !strict || !group.classList.contains("is-muted"));
+    if (shortened.length) {
+      exportRequestVersion += 1;
+      clearPreparedDownload();
+      const names = shortened.slice(0, 8).map(group => group.dataset.sourceId).join(", ");
+      setStatus("PDF (Bild) würde Texte kürzen · PDF (Vektor) mit Volltextanhang verwenden");
+      if (!window.confirm("PDF (Bild) würde Texte kürzen (" + shortened.length + "): " + names
+          + (shortened.length > 8 ? " …" : "") + ". Stattdessen PDF (Vektor) mit Volltextanhang öffnen?")) return;
+      format = "pdf-vector";
+    }
   }
   if (format === "pdf-vector") {
     printNativeVectorPdf();
@@ -4543,13 +4595,16 @@ window.addEventListener("message", (event) => {
             nativeRedoStack = [];
           }
         }
+        const fixedLayout = !startupSync && currentNativeCanvas?.schauwerk?.layoutMode !== "manual"
+          && message.canvas.schauwerk?.layoutMode === "manual";
         currentNativeDocument = message.document;
         currentNativeCanvas = message.canvas;
         const draftSaved = saveNativeCanvasDraft(message.document, message.canvas);
         setEngineMode("native");
         setStatus(
           draftSaved
-            ? (startupSync ? (readyStatus || "Bereit · Änderungen werden lokal gesichert") : "Gesichert")
+            ? (startupSync ? (readyStatus || "Bereit · Änderungen werden lokal gesichert")
+              : fixedLayout ? "Manuelles Layout · Positionen und Größen aller Elemente gesichert" : "Gesichert")
             : "Änderung aktiv · lokales Speichern nicht möglich",
         );
       }

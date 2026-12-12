@@ -14930,8 +14930,16 @@ def _canvas_project_bidi_wrapped_lines(
 
     return projected, False
 
+# Ordinary Latin runs need neither segmentation nor control-code accounting.
+# Exclude CR (CRLF is a single cluster), combining marks and non-Latin scripts.
+_CANVAS_SIMPLE_RUN = re.compile(r"[\t\n -~\u00a0-\u00ff\u2010-\u2026]*")
+
+
 def _canvas_grapheme_clusters(value: str) -> Iterator[str]:
     """Yield Unicode extended grapheme clusters without materializing the input."""
+    if len(value) <= 2048 and _CANVAS_SIMPLE_RUN.fullmatch(value):
+        yield from value
+        return
     yield from iter_grapheme_clusters(value)
 
 
@@ -15121,6 +15129,18 @@ def _canvas_shaping_zwj_linear_letter_width_units(character: str) -> float:
 
 
 def _canvas_grapheme_width_units(cluster: str) -> float:
+    # Cache individual code points only. Never retain document text or large clusters.
+    if len(cluster) == 1:
+        return _canvas_codepoint_width(cluster)
+    return _canvas_cluster_width(cluster)
+
+
+@lru_cache(maxsize=512)
+def _canvas_codepoint_width(character: str) -> float:
+    return _canvas_cluster_width(character)
+
+
+def _canvas_cluster_width(cluster: str) -> float:
     if cluster and all(_canvas_is_zero_advance_control(item) for item in cluster):
         return 0.0
     visible = [
@@ -15818,6 +15838,9 @@ def _canvas_bounded_text_probe_prefix(
 ) -> tuple[str, bool]:
     """Bound probe work without charging control-only clusters to geometry."""
 
+    if (len(value) <= min(geometry_cluster_limit, work_cluster_limit, max_codepoints, 2048)
+            and _CANVAS_SIMPLE_RUN.fullmatch(value)):
+        return value, False
     geometry_prefix, geometry_truncated = _canvas_bounded_xml_compatible_prefix(
         value,
         max_clusters=min(geometry_cluster_limit, work_cluster_limit),
@@ -15969,7 +15992,7 @@ def _canvas_text_layout(
     # appear too wide at 16px even when the actual browser font would fit it.
     # Prefer a slightly smaller *whole* word over a large mid-word fracture.
     # Truly overlong tokens retain the original 16px split behavior.
-    widest_word_units = max(
+    widest_word_units = 0.0 if fixed_size else max(
         (_estimated_canvas_wrap_width(word, size=1) for word in value.split()),
         default=0.0,
     )
@@ -16030,6 +16053,7 @@ def _canvas_relocate_occluded_edge_labels(
     nodes: list[Mapping[str, Any]],
     *,
     node_font_size: int = CANVAS_DEFAULT_FONT_SIZE,
+    group_sizes: Mapping[str, int] | None = None,
 ) -> list[tuple[Any, ...]]:
     """Keep Canvas relationship labels clear of opaque nodes and peer labels.
 
@@ -16065,7 +16089,7 @@ def _canvas_relocate_occluded_edge_labels(
             int(group["height"]),
             max_lines=8,
             max_bytes=_CANVAS_MAX_ELEMENT_TITLE_BYTES,
-            preferred_size=node_font_size,
+            preferred_size=(group_sizes or {}).get(str(group["id"]), node_font_size),
         )
         for line, baseline in header_layout.lines:
             line_width = min(
@@ -16305,7 +16329,8 @@ def _canvas_shared_typography(
     if automatic and original is not None and original[0] >= CANVAS_DEFAULT_FONT_SIZE:
         return original
 
-    # Score the actual paper orientation, including the SVG safety margin.
+    # Estimate the default A4 overview with 5 mm margins and the compact
+    # export inset (24 per side). The browser measures the final routed SVG.
     # A portrait candidate is allowed, but a comparable landscape candidate
     # should not cause an unnecessary format change (and vice versa).
     source_landscape = width >= height
@@ -16314,8 +16339,8 @@ def _canvas_shared_typography(
     def consider(size: int, geometry: list[Mapping[str, Any]]) -> None:
         w, h = extent(geometry, "x", "width"), extent(geometry, "y", "height")
         landscape = w >= h
-        paper_w, paper_h = (math.sqrt(2), 1.0) if landscape else (1.0, math.sqrt(2))
-        fit = min(paper_w / (w + 176), paper_h / (h + 176))
+        paper_w, paper_h = (287, 200) if landscape else (200, 287)
+        fit = min(paper_w / (w + 48), paper_h / (h + 48))
         card_area = sum(
             int(n["width"]) * int(n["height"]) for n in geometry if n["type"] == "text"
         )
@@ -16385,21 +16410,32 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         raise NativeDocumentError("invalid Canvas font size")
     # JSON Canvas does not encode semantic rank. Do not infer it from colour,
     # degree or geometry; use one text size for peers. Keep the existing
-    # bounded path for exceptional resources and the single-card case.
+    # bounded path for exceptional resources and fitting individual cards.
     text_labels = [str(n.get("label", "")) for n in nodes if n["type"] == "text"]
+    manual = isinstance(routing_options, Mapping) and routing_options.get("layoutMode") == "manual"
+    visible_count = sum(bool(label.strip()) for label in text_labels)
     coherent = (
         not basic_quality
-        and sum(bool(label.strip()) for label in text_labels) >= 2
+        and visible_count >= 1
         and max(map(len, text_labels), default=0) <= 2048
         and sum(map(len, text_labels)) <= 32768
     )
+    if coherent and visible_count == 1:
+        # Keep fine-grained single-card sizing (including 17/19/23 px). Only
+        # expand an automatic layout if even that renderer would lose text.
+        only = next(n for n in nodes if n["type"] == "text" and str(n.get("label", "")).strip())
+        coherent = not manual and _canvas_text_layout(
+            _canvas_plain_markdown(str(only["label"])), int(only["width"]) - 28,
+            int(only["height"]), max_lines=_CANVAS_MAX_NODE_TEXT_LINES,
+            max_bytes=_CANVAS_MAX_EMITTED_TEXT_BYTES,
+            preferred_size=max(CANVAS_FONT_SIZES) if auto_canvas_font else node_font_size,
+        ).truncated
     original_nodes = nodes
     shared_size = node_font_size
     if coherent:
         shared = _canvas_shared_typography(
             nodes, node_font_preference,
-            manual=isinstance(routing_options, Mapping)
-            and routing_options.get("layoutMode") == "manual",
+            manual=manual,
         )
         if shared is None:
             # Keep the bounded existing path for exceptional, non-materializable geometry.
@@ -16407,6 +16443,34 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
         else:
             shared_size, nodes = shared
     node_by_id = {str(node["id"]): node for node in nodes}
+    # Match the card type in adaptive layouts only where a complete caption
+    # still clears the first child. Use the same sizes for label routing.
+    group_sizes: dict[str, int] = {}
+    if auto_canvas_font and coherent and not manual and shared_size > node_font_size:
+        for group in nodes:
+            if group["type"] != "group" or not group.get("label"):
+                continue
+            x, y = int(group["x"]), int(group["y"])
+            w, h = int(group["width"]), int(group["height"])
+            room = min((int(n["y"]) - y for n in nodes if n is not group
+                        and x < n["x"] + n["width"] and n["x"] < x + w
+                        and n["y"] + n["height"] > y), default=h)
+            baseline_header = _canvas_text_layout(
+                str(group["label"]), w - 28, h, max_lines=8,
+                max_bytes=_CANVAS_MAX_ELEMENT_TITLE_BYTES, preferred_size=node_font_size,
+            )
+            for size in range(shared_size, node_font_size, -1):
+                if room < size + 12 + (size + 2) // 3 + 2:
+                    continue
+                header = _canvas_text_layout(
+                    str(group["label"]), w - 28, h, max_lines=8,
+                    max_bytes=_CANVAS_MAX_ELEMENT_TITLE_BYTES, preferred_size=size,
+                )
+                if (header.lines and not header.truncated and header.size > node_font_size
+                        and len(header.lines) <= len(baseline_header.lines)
+                        and header.lines[-1][1] + (header.size + 2) // 3 + 2 <= min(room, h)):
+                    group_sizes[str(group["id"])] = header.size
+                    break
     edge_font_size = node_font_size - 2
     smart_routing = (
         not basic_quality
@@ -16502,7 +16566,7 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
 
     if not basic_quality:
         edge_layouts = _canvas_relocate_occluded_edge_labels(
-            edge_layouts, nodes, node_font_size=node_font_size,
+            edge_layouts, nodes, node_font_size=node_font_size, group_sizes=group_sizes,
         )
 
     margin = 88
@@ -16652,7 +16716,8 @@ def render_native_editing_document(document: Mapping[str, Any]) -> str:
             preferred_size=(
                 shared_size if coherent and node_type == "text"
                 else max(CANVAS_FONT_SIZES)
-                if auto_canvas_font and node_type == "text" else node_font_size
+                if auto_canvas_font and node_type == "text"
+                else group_sizes.get(str(node["id"]), node_font_size)
             ),
         )
         text_layout = _canvas_limit_text_layout_bytes(
