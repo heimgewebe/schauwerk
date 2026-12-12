@@ -734,6 +734,17 @@ button:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
+/* The SVG carries dark ink for paper. Only translucent groups show the
+   dark stage through their fill. Outline their titles over nested groups. */
+@media screen and (prefers-color-scheme: dark) {
+  .native-diagram [data-canvas-type="group"] > text[data-node-label] {
+    fill: var(--ink);
+    stroke: var(--stage);
+    stroke-width: 0.16em;
+    stroke-linejoin: round;
+    paint-order: stroke;
+  }
+}
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
