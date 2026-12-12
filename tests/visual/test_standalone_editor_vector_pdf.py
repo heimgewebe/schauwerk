@@ -91,6 +91,22 @@ const compact = printOverviewMetrics(svg("-25 -25 2293 1573", 24), {size: "A4", 
   {width: 5200, height: 3567});
 if (Math.abs(compact.minimumPt - 8.515) > 0.01)
   throw Error("compact A4 raster text estimate is incorrect");
+// Central cards straddle the natural seam. A4 portrait covers them
+// on two sheets at 10 pt. At 12 pt those sheets would split the cards.
+const center = {kind: "node", id: "center", left: 816, right: 1235, top: 430, bottom: 576};
+const pages = (targetFont, orientation = "auto") =>
+  planReadableTiles(svg("-25 -25 2100 1461", 24), {
+    size: "A4", marginMm: 5, targetFont, orientation, protectedBoxes: [center],
+  });
+const portrait = pages(10);
+if (pages(9) !== null || portrait.columns !== 2 || portrait.rows !== 1
+    || portrait.pageClass !== "schauwerk-a4-portrait-5" || portrait.uncovered.length
+    || portrait.x.some(([a,b]) => a > center.left || b < center.right || b - a > 1361))
+  throw Error("automatic readable orientation or seam coverage lost");
+if (pages(10, "landscape").pageClass !== "schauwerk-a4-landscape-5"
+    || pages(12, "portrait").uncovered.length !== 1
+    || pages(12).pageClass !== "schauwerk-a4-landscape-5" || pages(12).uncovered.length)
+  throw Error("explicit orientation or complete-card priority lost");
 const dense = "0 0 1800 1700";
 const a4 = plan(dense);
 const a3 = plan(dense, "A3");
@@ -348,7 +364,8 @@ const wait = async (pred, label) => {
       }
       denseDoc.body.querySelector("button.print-button").click();
       await wait(() => denseWindow.printed === 2
-        && !denseDoc.body.classList.contains("schaubild-vector-print-tiled"),
+        && !denseDoc.body.classList.contains("schaubild-vector-print-tiled")
+        && denseDoc.body.classList.contains("schauwerk-a4-landscape-5"),
         "overview print remains available");
     } finally {
       if (originalViewBox === null) sourceSvg.removeAttribute("viewBox");

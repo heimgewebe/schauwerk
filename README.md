@@ -347,7 +347,13 @@ Seitenausnutzung und mittlere Schriftgröße; manuelle Größen bleiben verfügb
 Bei Zeitbudgetende bleibt das beste bereits gültige Ergebnis. Die Suche ist
 begrenzt und garantiert kein mathematisches globales Optimum.
 JSON Canvas verwendet ohne ausdrückliche Präferenz automatisch 12–24 px für
-Textknoten, ohne ihre Geometrie oder Quelle zu verändern. Gruppen und Kanten
-behalten eine gemeinsame Grundschrift. Jede manuelle Größe wird ausdrücklich
-im Dokument gespeichert. Ältere Dateien ohne Größenpräferenz folgen der neuen
-Automatik; explizite Größen bleiben unverändert.
+Textknoten. Das automatische Layout passt Karten und Gruppen für die Ansicht
+an. Die Quellgeometrie bleibt erhalten. Das manuelle Layout bindet die Ansicht
+an diese Geometrie. Explizite Schriftgrößen bleiben im Dokument gespeichert.
+
+Kurze lateinische Texte werden mit getrennten Breiten für normale und fette
+Schrift ausbalanciert. Bei komplexen Zeichenfolgen oder überlangen Wörtern
+bleibt der Umbruch an Graphemgrenzen aktiv. Die automatische Druckausrichtung
+prüft für die mehrseitige Lesefassung Hoch- und Querformat. Vollständige Karten
+und Beschriftungen haben Vorrang vor weniger Seiten. Die Übersicht behält ihre
+Ausrichtung. Eine ausdrücklich gewählte Ausrichtung gilt für beide Fassungen.

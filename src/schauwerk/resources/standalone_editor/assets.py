@@ -4072,15 +4072,30 @@ function printOverviewMetrics(svg, options, raster = null) {
 
 /** Plan readable detail tiles from immutable bounds and physical page profile. */
 function planReadableTiles(svg, options) {
-  const protectedBoxes = options.protectedBoxes || [];
   const overview = printOverviewMetrics(svg, options);
   if (!overview) return null;
   const { bounds, page, minimumPt } = overview;
   // A readable overview needs no tile captions or seam overlap. Otherwise
   // reserving the caption could create a wholly unnecessary extra page.
   if (minimumPt !== null && minimumPt >= options.targetFont) return null;
-  const sourceFont = overview.sourceFont ?? 14;
-  const scale = options.targetFont / sourceFont;
+  const preferred = readablePagePlan(overview, options);
+  if (options.orientation !== "auto") return preferred;
+  const alternate = pdfPageGeometry(bounds[2], bounds[3], {
+    ...options, orientation: page.pageWidth > page.pageHeight ? "portrait" : "landscape",
+  });
+  const other = readablePagePlan({ ...overview, page: alternate }, options);
+  if (!other || other.tooDense) return preferred;
+  if (!preferred || preferred.tooDense) return other;
+  // Never save paper by moving complete cards or captions into an appendix.
+  if (other.uncovered.length !== preferred.uncovered.length) {
+    return other.uncovered.length < preferred.uncovered.length ? other : preferred;
+  }
+  return other.columns * other.rows < preferred.columns * preferred.rows ? other : preferred;
+}
+
+function readablePagePlan({ bounds, page, sourceFont }, options) {
+  const protectedBoxes = options.protectedBoxes || [];
+  const scale = options.targetFont / (sourceFont ?? 14);
   // 6mm page caption plus 0.5mm print tolerance are physical space, not
   // an extra scale reduction after computing the target font.
   const maxWidth = page.contentWidth / scale;
@@ -4095,7 +4110,7 @@ function planReadableTiles(svg, options) {
   const uncovered = protectedBoxes.filter(b =>
     !x.some(([a, z]) => a <= b.left && z >= b.right)
     || !y.some(([a, z]) => a <= b.top && z >= b.bottom));
-  return { x, y, columns: x.length, rows: y.length, uncovered, protectedBoxes };
+  return { x, y, columns: x.length, rows: y.length, uncovered, protectedBoxes, pageClass: page.pageClass };
 }
 
 /** Cover the entire extent with bounded overlapping intervals. Prefer seams
@@ -4150,7 +4165,8 @@ function printAxisTiles(start, length, maximum, overlapLimit, ratio, boxes) {
     if (tiles.every(([a, b]) => b > a && b - a <= maximum + 1e-6)) {
       // Expand shorter edge tiles rather than changing the physical scale.
       // Every tile retains its entire originally planned interval.
-      const span = Math.max(...tiles.map(([a, b]) => b - a));
+      // Allow for stroke width and rounding on either side of the seam.
+      const span = Math.min(maximum, Math.max(...tiles.map(([a, b]) => b - a)) + 8);
       return tiles.map(([a, b]) => {
         const left = Math.max(start, Math.min(end - span, (a + b - span) / 2));
         return [left, left + span];
@@ -4165,7 +4181,9 @@ function buildReadableTiles(printDocument, vector, plan) {
   const host = printDocument.createElement("div");
   host.className = "print-tile-pages";
   const edgeBoxes = new Map();
+  const cardBoxes = new Map();
   for (const b of plan.protectedBoxes) {
+    if (b.kind === "node") cardBoxes.set(b.id, b);
     if (b.kind !== "edge") continue;
     const list = edgeBoxes.get(b.id) || [];
     list.push(b);
@@ -4196,6 +4214,16 @@ function buildReadableTiles(printDocument, vector, plan) {
       svg.setAttribute("viewBox", [minX, minY, maxX - minX, maxY - minY].join(" "));
       svg.setAttribute("width", "100%");
       svg.setAttribute("height", "100%");
+      // Omit clipped repetitions only if the entire card is on another
+      // sheet. Keep spanning groups, routes and uncovered originals intact.
+      for (const card of svg.querySelectorAll('g[data-canvas-type="text"]')) {
+        const b = cardBoxes.get(card.dataset.sourceId);
+        if (!b || uncovered.has(b)) continue;
+        // Outside the seam the original passive SVG stays intact, including
+        // off-screen nodes in sparse regions of a large canvas.
+        if (b.right <= minX || b.left >= maxX || b.bottom <= minY || b.top >= maxY) continue;
+        if (minX > b.left || maxX < b.right || minY > b.top || maxY < b.bottom) card.remove();
+      }
       // An edge label must be visible as a whole, not as clipped letters on
       // multiple pages. Keep the route and remove only its off-page text.
       // If no tile contains a semantic label, the text appendix carries it.
@@ -4379,6 +4407,7 @@ function printNativeVectorPdf() {
   // direct tap in the opened tab must still work without reopening the editor.
   manualPrint.addEventListener("click", () => {
     printDocument.body.classList.remove("schaubild-vector-print-tiled");
+    if (readablePlan?.pageClass) printDocument.body.classList.replace(readablePlan.pageClass, page.pageClass);
     try {
       printWindow.focus();
       printWindow.print();
@@ -4435,7 +4464,8 @@ function printNativeVectorPdf() {
     const readablePrint = printDocument.createElement("button");
     readablePrint.className = "print-button";
     readablePrint.type = "button";
-    readablePrint.textContent = options.size + "-Lesefassung (" + pageCount + " Seiten)";
+    const orientation = readablePlan.pageClass.includes("-portrait-") ? "Hochformat" : "Querformat";
+    readablePrint.textContent = options.size + "-Lesefassung (" + pageCount + " Seiten) · " + orientation;
     readablePrint.addEventListener("click", () => {
       if (!printDocument.body.querySelector(".print-tile-pages")) {
         printDocument.body.insertBefore(
@@ -4443,6 +4473,7 @@ function printNativeVectorPdf() {
         );
         if (continuation) printDocument.body.appendChild(continuation);
       }
+      printDocument.body.classList.replace(page.pageClass, readablePlan.pageClass);
       printDocument.body.classList.add("schaubild-vector-print-tiled");
       try {
         printWindow.focus();
