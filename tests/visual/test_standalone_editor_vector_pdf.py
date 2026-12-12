@@ -147,7 +147,9 @@ const wait = async (pred, label) => {
       {id: "start", type: "text", x: 0, y: 0, width: 230, height: 100, text: "Start"},
       {id: "end", type: "text", x: 320, y: 100, width: 230, height: 100, text: "Ziel"}
     ],
-    edges: [{id: "flow", fromNode: "start", toNode: "end", label: "Verbindung"}]
+    edges: [{id: "flow", fromNode: "start", toNode: "end", label: "Verbindung"}],
+    // Fixed source geometry is the explicit manual-mode contract.
+    schauwerk: {layoutMode: "manual"}
   };
   await wait(() => document.querySelector("#openPasteButton"), "open button");
   await new Promise((done) => setTimeout(done, 150));
