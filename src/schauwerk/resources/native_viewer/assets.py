@@ -33,10 +33,11 @@ INDEX_HTML = r"""<!doctype html>
           <button id="zoomIn" class="icon-control" type="button" aria-label="Vergrößern" title="Vergrößern">+</button>
           <button id="fitView" type="button">Einpassen</button>
           <button id="smartRouting" class="document-only" type="button" aria-pressed="false" aria-label="Intelligente Kantenführung einschalten" hidden>Intelligente Kantenführung: Aus</button>
+          <button id="readFocus" class="document-only" type="button" aria-label="Fokus: Element lesbar vergrößern" title="Ausgewähltes oder erstes Element lesbar vergrößern" hidden>Fokus</button>
           <button id="observationMode" type="button" aria-pressed="false" aria-label="Beobachtungsmodus einschalten" title="Schaubild nur betrachten, ohne Elemente zu verändern">Beobachten</button>
           <button id="resetLayout" class="icon-control" type="button" aria-label="Positionen zurücksetzen" title="Positionen zurücksetzen">↺</button>
           <details class="view-mode-controls document-only" hidden>
-            <summary aria-label="Darstellung und Elemente finden" title="Ansicht, Suche und Beziehungsfokus">Ansicht</summary>
+            <summary aria-label="Suchen und Beziehungsfokus" title="Suche und Beziehungsfokus">Suchen</summary>
             <div class="view-mode-menu" role="group" aria-label="Ansicht und Orientierung">
               <button id="hybridPreview" type="button" aria-pressed="false" aria-label="HTML-Vorschau einschalten (schreibgeschützt)" title="Vorschau: Text als HTML darstellen. Nur lesen; Bearbeiten ist gesperrt, bis Sie zu Native zurückkehren." hidden>HTML-Vorschau</button>
               <div class="navigation-menu" role="group" aria-label="Suchen und Orientierung">
@@ -54,7 +55,7 @@ INDEX_HTML = r"""<!doctype html>
           </details>
         </div>
         <details class="edit-controls document-only" hidden>
-          <summary>Bearbeiten</summary>
+          <summary>Layout</summary>
           <div class="edit-menu" role="group" aria-label="Bearbeiten">
             <div class="edge-port-controls document-only" id="canvasTypography" hidden>
               <label for="canvasLayoutMode">Layout</label>
@@ -73,9 +74,6 @@ INDEX_HTML = r"""<!doctype html>
                 <option value="24">24 px</option>
               </select>
             </div>
-            <button id="addNode" class="document-only" type="button" aria-label="Element hinzufügen" title="Element hinzufügen" hidden>+ Element</button>
-            <button id="addEdge" class="document-only" type="button" aria-label="Verbindung hinzufügen" title="Zuerst ein Element auswählen" hidden>+ Verbindung</button>
-            <button id="editText" class="document-only" type="button" aria-label="Text bearbeiten" title="Zuerst ein Element oder eine Verbindung auswählen" hidden>Text</button>
             <button id="reattachSource" class="document-only" type="button" aria-label="Anfang ändern" title="Zuerst eine Verbindung auswählen" hidden>Anfang</button>
             <button id="reattachTarget" class="document-only" type="button" aria-label="Ende ändern" title="Zuerst eine Verbindung auswählen" hidden>Ende</button>
             <div id="edgePorts" class="edge-port-controls document-only" hidden>
@@ -126,6 +124,11 @@ __SCHAUWERK_NATIVE_SVG__
 
     <footer class="viewer-foot">
       <span id="selectionStatus">Keine Auswahl</span>
+      <div id="selectionActions" class="selection-actions" role="group" aria-label="Aktionen für die Auswahl" hidden>
+        <button id="addNode" class="document-only" type="button" aria-label="Element hinzufügen" title="Element hinzufügen" hidden>+ Element</button>
+        <button id="addEdge" class="document-only" type="button" aria-label="Verbindung hinzufügen" title="Zuerst ein Element auswählen" hidden>+ Verbindung</button>
+        <button id="editText" class="document-only" type="button" aria-label="Text bearbeiten" title="Zuerst ein Element oder eine Verbindung auswählen" hidden>Text</button>
+      </div>
       <span id="interactionHint">Verschieben · Zoomen · Auswählen</span>
       <span id="authorityHint">Änderungen bleiben lokal</span>
     </footer>
@@ -378,6 +381,8 @@ button:focus-visible {
 }
 .edit-menu { position: absolute; }
 .view-mode-menu { position: absolute; }
+/* A closed details menu must not contribute measurable or interactive boxes. */
+.view-mode-controls:not([open]) > .view-mode-menu { display: none; }
 .edit-menu, .view-mode-menu {
   top: calc(100% + 6px);
   right: 0;
@@ -649,6 +654,34 @@ button:focus-visible {
 }
 .viewer-foot span:last-child { margin-left: auto; }
 .document-editor-hosted .viewer-foot span:not(:first-child) { display: none; }
+.selection-actions { display: flex; align-items: center; gap: 4px; pointer-events: auto; }
+.selection-actions button { min-height: 36px; border-color: var(--line); background: var(--surface-soft); }
+.document-editor-hosted .viewer-foot {
+  max-width: min(700px, calc(
+    100vw - max(7px, env(safe-area-inset-left), var(--host-safe-left, 0px))
+    - max(7px, env(safe-area-inset-right), var(--host-safe-right, 0px))
+  ));
+}
+.document-editor-hosted .viewer-foot:has(.selection-actions:not([hidden])) { pointer-events: auto; }
+.document-editor-hosted .view-controls > .edit-controls > summary { border-color: transparent; background: transparent; box-shadow: none; }
+.document-editor-hosted .view-controls > .edit-controls[open] > summary { border-color: var(--line); background: var(--surface-soft); }
+.document-editor-hosted .viewer-foot #selectionStatus { flex: 1 1 0; min-width: 0; }
+.document-editor-hosted .controls #readFocus { white-space: nowrap; }
+.document-editor-hosted .controls #observationMode { border-color: var(--line); }
+.document-editor-hosted .controls #observationMode[aria-pressed="false"] { background: var(--surface-soft); }
+@media (pointer: coarse) {
+  .document-editor-hosted .controls button,
+  .document-editor-hosted .controls summary,
+  .selection-actions button { min-height: 44px; min-width: 44px; }
+  .document-editor-hosted .controls select { min-height: 44px; }
+}
+@media (max-width: 620px) {
+  .document-editor-hosted .viewer-foot { flex-wrap: wrap; gap: 5px; }
+  .document-editor-hosted .viewer-foot #selectionStatus { flex-basis: 100%; }
+  .document-editor-hosted .selection-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .document-editor-hosted .controls .view-controls { justify-content: flex-start; }
+  .document-editor-hosted .controls #zoomValue { display: inline-block; min-width: 34px; }
+}
 
 @media (max-width: 980px) {
   .viewer-bar { gap: 6px; }
@@ -682,6 +715,19 @@ button:focus-visible {
   }
   .controls { margin-left: auto; gap: 3px; }
   .view-controls { padding: 2px; gap: 2px; }
+  /* The search dropdown follows the safe-area toolbar, not the narrow
+     search trigger. An open backdrop-filter creates a containing block,
+     so remove it while anchoring this menu to the positioned viewer bar. */
+  .view-controls:has(.view-mode-controls[open]) {
+    position: static;
+    backdrop-filter: none;
+  }
+  .view-mode-controls[open] { position: static; }
+  .view-mode-menu:has(.navigation-menu) {
+    right: 0;
+    width: min(340px, 100%);
+    max-width: 100%;
+  }
   .edit-controls > summary { min-height: 42px; padding-inline: 8px; }
   .edit-menu, .view-mode-menu {
     max-width: calc(
@@ -701,9 +747,8 @@ button:focus-visible {
 @media (max-width: 430px) {
   .document-editor-hosted .viewer-heading { max-width: min(34vw, 128px); }
   .document-editor-hosted .status { max-width: 100%; }
-  /* Hide only the redundant zoom percentage on narrow embedded editors;
-   find result counts are live feedback and must remain visible. */
-  .document-editor-hosted .controls #zoomValue { display: none; }
+  /* Keep the zoom and search feedback visible in the compact controls. */
+  .document-editor-hosted .controls #zoomValue { min-width: 34px; }
   .viewer-foot span:nth-child(2),
   .viewer-foot span:last-child { display: none; }
 }
@@ -731,6 +776,11 @@ button:focus-visible {
   }
 }
 
+@media (pointer: coarse) {
+  .document-editor-hosted .controls .icon-control { min-width: 44px; min-height: 44px; }
+  .document-editor-hosted .controls summary { min-height: 44px; }
+  .document-editor-hosted .controls select, .text-dialog textarea { font-size: 16px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
@@ -1340,7 +1390,7 @@ function viewportFitPadding(minimumPadding) {
   );
   const bottom = Math.max(
     minimumPadding.bottom,
-    Math.ceil(viewport.clientHeight - (footRect?.top ?? viewport.clientHeight))
+    Math.ceil(viewport.clientHeight - (footRect?.height > 0 ? footRect.top : viewport.clientHeight))
       + FIT_OVERLAY_CLEARANCE,
   );
   // Measure the same safe-area-shifted bar used by the viewer controls.
@@ -3091,6 +3141,7 @@ function updateRoutingControl() {
 }
 function updateDocumentToolbarState() {
   if (!documentEditorHosted) return;
+  document.querySelector("#readFocus").hidden = false;
   updateRoutingControl();
   const typography = document.querySelector("#canvasTypography");
   const fontSize = document.querySelector("#canvasFontSize");
@@ -3106,6 +3157,8 @@ function updateDocumentToolbarState() {
   }
   const hasNode = Boolean(selectedId && nodes.has(selectedId));
   const hasEdge = Boolean(selectedEdgeId && edges.has(selectedEdgeId));
+  document.querySelector("#selectionActions").hidden = observationMode || !(hasNode || hasEdge);
+  document.querySelector(".viewer-foot").hidden = !(hasNode || hasEdge);
   if (edgePorts instanceof HTMLElement) edgePorts.hidden = !hasEdge || observationMode;
   if (hasEdge) {
     const edgeModel = sourceModel.edges.find(item => String(item.id) === selectedEdgeId);
@@ -3117,10 +3170,10 @@ function updateDocumentToolbarState() {
   }
   setDocumentControlState(
     addNodeButton,
-    true,
+    !observationMode,
     "Element hinzufügen",
     "Element hinzufügen",
-    true,
+    !observationMode,
   );
   setDocumentControlState(
     addEdgeButton,
@@ -3227,7 +3280,7 @@ function updateRelationFocus() {
       : "Gesamtes Schaubild einpassen";
   }
 }
-function navigateToNode(sourceId, { minimumScale = 0.9 } = {}) {
+function navigateToNode(sourceId, { minimumScale = 0.9, reading = false } = {}) {
   const node = nodes.get(sourceId);
   let bounds;
   try { bounds = node && nodeBoundsInSvg(node); }
@@ -3240,12 +3293,18 @@ function navigateToNode(sourceId, { minimumScale = 0.9 } = {}) {
   const usableHeight = Math.max(1, viewport.clientHeight - padding.top - padding.bottom);
   const width = Math.max(1, bounds.maxX - bounds.minX);
   const height = Math.max(1, bounds.maxY - bounds.minY);
-  const scale = Math.max(Number.MIN_VALUE, Math.min(
+  const fitted = Math.max(Number.MIN_VALUE, Math.min(
     MAX_SCALE, Math.max(view.scale, minimumScale),
     usableWidth / (width + 24), usableHeight / (height + 24),
   ));
-  const centerX = (bounds.minX + bounds.maxX) / 2 - svg.viewBox.baseVal.x;
-  const centerY = (bounds.minY + bounds.maxY) / 2 - svg.viewBox.baseVal.y;
+  const fontSizes = reading ? [...node.querySelectorAll("text")]
+    .map(t => Number(t.getAttribute("font-size"))).filter(n => Number.isFinite(n) && n > 0) : [];
+  const readableScale = fontSizes.length ? 14 / Math.min(...fontSizes) : 0;
+  const scale = reading ? Math.min(MAX_SCALE, Math.max(fitted, readableScale)) : fitted;
+  // A wide card can exceed the viewport at readable scale. Show its start
+  // instead of shrinking below the reading target; pan remains available.
+  const centerX = bounds.minX + (reading ? Math.min(width / 2, Math.max(1, usableWidth / 2 - 12) / scale) : width / 2) - svg.viewBox.baseVal.x;
+  const centerY = bounds.minY + (reading ? Math.min(height / 2, Math.max(1, usableHeight / 2 - 12) / scale) : height / 2) - svg.viewBox.baseVal.y;
   view = {
     x: padding.left + usableWidth / 2 - centerX * scale,
     y: padding.top + usableHeight / 2 - centerY * scale,
@@ -3262,7 +3321,7 @@ function navigateToNode(sourceId, { minimumScale = 0.9 } = {}) {
 // width, then reveal the beginning of the region so more cards are reachable
 // with the existing pan and pinch gestures. No node or source is relocated.
 function navigateToGroup(sourceId) {
-  if (!knowledgeMapOverview) return false;
+  if (!knowledgeMapOverview && !documentEditorHosted) return false;
   const group = [...svg.querySelectorAll('[data-source-kind="group"]')]
     .find(candidate => candidate.dataset.sourceId === sourceId);
   let bounds;
@@ -3297,15 +3356,15 @@ function navigateToGroup(sourceId) {
 }
 
 function compactOverviewTap(pointerType) {
-  return knowledgeMapOverview &&
+  return (knowledgeMapOverview || (documentEditorHosted && observationMode)) &&
     (pointerType === "touch" || pointerType === "pen" || pointerType === "mouse") &&
     view.scale < COMPACT_OVERVIEW_SCALE;
 }
 
 function focusOverviewTarget({ nodeId = null, groupId = null } = {}) {
-  if (!knowledgeMapOverview) return false;
+  if (!knowledgeMapOverview && !documentEditorHosted) return false;
   const success = nodeId
-    ? navigateToNode(nodeId, { minimumScale: READABLE_DETAIL_SCALE })
+    ? navigateToNode(nodeId, { minimumScale: READABLE_DETAIL_SCALE, reading: documentEditorHosted })
     : groupId ? navigateToGroup(groupId) : false;
   if (success) setStatus(nodeId ? "Element vergrößert" : "Bereich vergrößert");
   return success;
@@ -4043,9 +4102,13 @@ function setObservationMode(enabled) {
     observationButton.setAttribute("aria-pressed", String(observationMode));
     observationButton.setAttribute(
       "aria-label",
-      observationMode ? "Bearbeitungsmodus einschalten" : "Beobachtungsmodus einschalten",
+      documentEditorHosted
+        ? (observationMode ? "Lesen – zum Bearbeiten wechseln" : "Bearbeiten – zum Lesen wechseln")
+        : (observationMode ? "Bearbeitungsmodus einschalten" : "Beobachtungsmodus einschalten"),
     );
-    observationButton.textContent = observationMode ? "Bearbeiten" : "Beobachten";
+    observationButton.textContent = documentEditorHosted
+      ? (observationMode ? "Lesen ⇄" : "Bearbeiten ⇄")
+      : (observationMode ? "Bearbeiten" : "Beobachten");
     observationButton.title = observationMode
       ? "Bearbeitung und Verschieben wieder erlauben"
       : "Schaubild nur betrachten, ohne Elemente zu verändern";
@@ -4567,6 +4630,12 @@ viewport.addEventListener("wheel", (event) => {
   applyView();
 }, { passive: false });
 
+function dismissHostMenus() {
+  if (documentEditorHosted) window.parent.postMessage(
+    { event: "native-editor-interaction" }, window.location.origin,
+  );
+}
+
 function openTextEditor() {
   if (observationMode || !documentEditorHosted || !(textDialog instanceof HTMLDialogElement) || !(textInput instanceof HTMLTextAreaElement)) return;
   const document = documentSnapshot();
@@ -4578,6 +4647,7 @@ function openTextEditor() {
     ? { kind: "node", id: selectedId }
     : { kind: "edge", id: selectedEdgeId };
   textInput.value = String(item.label ?? "");
+  dismissHostMenus();
   textDialog.showModal();
   textInput.focus();
   textInput.select();
@@ -4709,6 +4779,27 @@ if (documentEditorHosted) {
 }
 if (knowledgeMapOverview && interactionHint) {
   interactionHint.textContent = "Antippen: Detail · Ziehen: Verschieben · Übersicht: zurück";
+}
+
+if (documentEditorHosted) {
+  document.addEventListener("pointerdown", dismissHostMenus, { capture: true });
+  // Routing and resetting are document settings, not navigation actions.
+  const layoutMenu = editControls?.querySelector(".edit-menu");
+  if (layoutMenu) {
+    layoutMenu.prepend(smartRoutingButton, resetLayout);
+    document.querySelector(".view-controls").append(addNodeButton, editControls);
+  }
+  observationButton.textContent = observationMode ? "Lesen ⇄" : "Bearbeiten ⇄";
+  observationButton.setAttribute("aria-label", observationMode
+    ? "Lesen – zum Bearbeiten wechseln" : "Bearbeiten – zum Lesen wechseln");
+  observationButton.title = observationMode
+    ? "Bearbeiten einschalten" : "Lesen einschalten · keine Änderungen";
+  fitButton.textContent = "Übersicht";
+  document.querySelector("#readFocus").addEventListener("click", () => {
+    const firstCard = [...nodes].find(([, node]) => node.dataset.canvasType === "text")?.[0];
+    const nodeId = selectedId && nodes.has(selectedId) ? selectedId : firstCard || nodes.keys().next().value;
+    if (nodeId) focusOverviewTarget({ nodeId });
+  });
 }
 
 zoomIn.addEventListener("click", () => zoomBy(1.2));

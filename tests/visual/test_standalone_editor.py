@@ -740,7 +740,7 @@ let currentNativeDocument = null, currentNativeCanvas = null;
 let currentTitle = "Edited";
 let draft = {kind: "native", title: "Edited", representation: {title: "Edited", nodes: []}};
 const oldDraft = JSON.stringify(draft);
-let promptCount = 0, leaveCount = 0, statusText = "", confirmLeave = false;
+let promptCount = 0, leaveCount = 0, restoreCount = 0, statusText = "", confirmLeave = false;
 let pendingLoad, pendingInitialCollisionSafeLayout, pendingCreationDefaults, pendingExport;
 let editorReady = true, nativeCanvasRenderStale, renderedNativeCanvasSnapshot, pendingLegacyFallback;
 const elements = {
@@ -758,23 +758,24 @@ function setWorkspaceActive() {}
 function syncWorkspaceMenuOpenState() {}
 function replaceEditorFrame() {}
 function clearPreparedDownload() {}
+function syncRestoreButton() { restoreCount += 1; }
 function setError() {}
 """ + source + r"""
 showStart();
-if (promptCount !== 1 || leaveCount !== 0 || elements.workspace.hidden
+if (promptCount !== 1 || leaveCount !== 0 || restoreCount !== 0 || elements.workspace.hidden
     || !statusText.includes("nicht lokal gesichert")) {
   throw new Error("unsaved edit was silently abandoned or reported saved");
 }
 confirmLeave = true;
 showStart();
-if (leaveCount !== 1 || !elements.workspace.hidden || !statusText.includes("Ungesicherter")
+if (leaveCount !== 1 || restoreCount !== 1 || !elements.workspace.hidden || !statusText.includes("Ungesicherter")
     || JSON.stringify(draft) !== oldDraft) {
   throw new Error("explicitly leaving an unsaved edit changed the recoverable draft");
 }
 draft = {kind: "native", title: "Edited", representation: currentRepresentation};
 elements.workspace.hidden = false;
 showStart();
-if (promptCount !== 2 || leaveCount !== 2 || statusText !== "Entwurf lokal gesichert") {
+if (promptCount !== 2 || leaveCount !== 2 || restoreCount !== 2 || statusText !== "Entwurf lokal gesichert") {
   throw new Error("recoverable document did not return directly to start");
 }
 currentRepresentation = null;

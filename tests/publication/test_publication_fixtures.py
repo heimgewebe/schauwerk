@@ -39,6 +39,20 @@ _CURRENT_AI_HANDOFF_SOURCES = {
 # Only the explicitly listed historical source paths are resolved to old bytes.
 # Receipt hashes and all other file checks continue to read the actual files.
 _HISTORICAL_SOURCE_SHA256 = {
+    # UI/UX consolidation: exact pre-change Main Git blobs at
+    # de25f1f157e9c2a632045e0d61431aed50d0fe79. Historical proofs are not current UI acceptance.
+    "tests/visual/test_native_viewer.py": (
+        "cf39438a85055e73c747d8e99df4316c034d5206adc360ce87e5ac806d915101"
+    ),
+    "tests/visual/test_standalone_editor_font_controls.py": (
+        "31487ee63e38549b206700c25e69aa268bc3dc55174df92324ed16f58a23042b"
+    ),
+    "tests/visual/test_native_viewer_product_ui.py": (
+        "c2276f272b278de41e276ca40dd75608546e391cf7afeb8bbf62cad5398d48db"
+    ),
+    "tests/visual/test_standalone_editor_product_ui.py": (
+        "8207c2ec4d4c0dfe2e56316f1602a7126649e6116144d484136b034c0a32cbec"
+    ),
     # Vektor-PDF long-text appendix: exact pre-change Main Git blob at
     # 967292f0538502c5d7af8619235c8db9cde65184. Historical focus/print receipts are unchanged;
     # current PDF output is exercised by the real Chromium print regression.
