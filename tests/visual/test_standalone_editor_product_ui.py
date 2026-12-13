@@ -13,7 +13,8 @@ def test_product_shell_is_single_workspace_and_responsive(tmp_path: Path) -> Non
     styles_css = (output / "styles.css").read_text(encoding="utf-8")
     app_js = (output / "app.js").read_text(encoding="utf-8")
 
-    assert "Vom Gedanken zum Schaubild." in index_html
+    assert "Schaubild öffnen oder erstellen" in index_html
+    assert "Letzten Entwurf fortsetzen" in index_html
     assert 'class="start-layout"' in index_html
     assert 'class="import-panel"' in index_html
     assert '<details class="advanced-settings">' in index_html
@@ -56,11 +57,19 @@ def test_product_shell_is_single_workspace_and_responsive(tmp_path: Path) -> Non
     assert "text-overflow: ellipsis;" in styles_css
     assert (
         "toolsMenu.hidden = native && "
-        "!(currentRepresentation || currentLegacyXml || historyAvailable);"
+        "!(currentRepresentation || currentLegacyXml);"
     ) in app_js
     assert 'id="nativeUndoButton"' in index_html
     assert 'id="nativeRedoButton"' in index_html
     assert 'id="nativeHistoryControls"' in index_html
+    assert index_html.index('id="nativeHistoryControls"') < index_html.index(
+        'class="workspace-menu workspace-tools-menu"'
+    )
+    assert index_html.count('id="nativeUndoButton"') == 1
+    assert index_html.count('id="nativeRedoButton"') == 1
+    assert 'id="pdfPreviewSummary"' in index_html
+    assert 'function updatePdfPreviewSummary()' in app_js
+    assert 'id="restoreDraftName"' in index_html
     assert "function moveNativeHistory(direction)" in app_js
     assert 'menu.addEventListener("toggle", syncWorkspaceMenuOpenState);' in app_js
     # Unsupported :has() must not invalidate the independent class fallback.
@@ -86,8 +95,8 @@ def test_product_shell_is_single_workspace_and_responsive(tmp_path: Path) -> Non
             "@media (max-width: 420px)"
         )
     ]
-    assert "font-size: clamp(2.85rem, 13.2vw, 4rem)" in mobile_css
-    assert "min-height: 160px" in mobile_css
+    assert "font-size: clamp(1.5rem, 6vw, 2rem)" in mobile_css
+    assert "min-height: 120px" in mobile_css
     assert ".workspace-bar {" in mobile_css
     assert "right: max(6px, env(safe-area-inset-right));" in mobile_css
     assert mobile_css.count(

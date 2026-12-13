@@ -309,9 +309,14 @@ try {
   }
   if (source.nodes.some((node) => node.y >= 4000)) {
     const canvas = viewer.querySelector("#nativeCanvas");
-    const scaleNow = () => Number(
-      canvas.style.transform.match(/scale\(([^)]+)\)/)?.[1],
-    );
+    // CSSOM string serialization rounds to six significant digits.
+    // Read the scale component via Typed OM without loosening the tolerance.
+    const scaleNow = () => {
+      const component = [...canvas.attributeStyleMap.get("transform")]
+        .find((item) => item instanceof frame.contentWindow.CSSScale);
+      if (!component) throw new Error("Missing CSS scale component");
+      return component.x.value;
+    };
     const fitScale = scaleNow();
     if (!(fitScale > 0 && fitScale < 0.25)) {
       throw new Error("tall diagram was not fitted below interactive zoom minimum");
@@ -381,6 +386,58 @@ try {
     viewer.querySelector("#fitView").click();
     document.body.style.removeProperty("--workspace-bar-bottom");
   }
+  // Reading is a view operation, not a document edit. Focus must actually
+  // enlarge a card, even when the complete document is very tall.
+  const svg = viewer.querySelector("#nativeDiagram");
+  const sourceDigest = svg.dataset.inputDigest;
+  const sourceGeometry = Array.from(svg.querySelectorAll('[data-source-kind="node"]'))
+    .map(node => [node.dataset.sourceId, node.getAttribute("transform"), node.textContent]);
+  const focusText = svg.querySelector('[data-source-id="a"] text');
+  const readFont = () => {
+    const m = focusText.getScreenCTM();
+    return Number(focusText.getAttribute("font-size")) * Math.hypot(m.a, m.b);
+  };
+  const undo = document.querySelector("#nativeUndoButton");
+  const redo = document.querySelector("#nativeRedoButton");
+  if (!undo.getClientRects().length || !redo.getClientRects().length || !undo.disabled || !redo.disabled) {
+    throw new Error("History not directly available in new workspace");
+  }
+  const modeButton = viewer.querySelector("#observationMode");
+  const focusButton = viewer.querySelector("#readFocus");
+  if (!modeButton.getAttribute("aria-label").startsWith("Bearbeiten")
+      || !focusButton.getAttribute("aria-label").startsWith(focusButton.textContent.trim())) {
+    throw new Error("Reading controls do not expose their visible labels");
+  }
+  modeButton.click();
+  if (!modeButton.getAttribute("aria-label").startsWith("Lesen")) {
+    throw new Error("Observation mode lacks the visible accessible label");
+  }
+  if (viewer.querySelector("#observationMode").getAttribute("aria-pressed") !== "true"
+      || !viewer.querySelector("#addNode").hidden) {
+    throw new Error("Reading mode does not suppress creation");
+  }
+  viewer.querySelector("#readFocus").click();
+  if (readFont() < 13.99) throw new Error("Readable focus below 14 CSS px: " + readFont());
+  if (svg.dataset.inputDigest !== sourceDigest
+      || JSON.stringify(sourceGeometry) !== JSON.stringify(Array.from(svg.querySelectorAll('[data-source-kind="node"]'))
+        .map(node => [node.dataset.sourceId, node.getAttribute("transform"), node.textContent])) || !undo.disabled) {
+    throw new Error("Reading focus changed source geometry or history");
+  }
+  viewer.querySelector("#observationMode").click();
+  viewer.querySelector("#fitView").click();
+  // Finish the previous viewer interaction (including its posted menu-dismissal)
+  // before performing the next, independent host action.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  exportMenu.querySelector("summary").click();
+  await waitUntil(
+    () => exportMenu.open && document.querySelector("#pdfPreviewSummary")?.textContent?.includes("Gesamtübersicht: 1 Grafikseite"),
+    "native export summary did not report existing print geometry",
+  ).catch(error => {
+    throw new Error(error.message + ": open=" + exportMenu.open
+      + ", summary=" + document.querySelector("#pdfPreviewSummary")?.textContent);
+  });
+  exportMenu.open = false;
+
   viewer.querySelector("#resetLayout").click();
   const editMenu = viewer.querySelector(".edit-controls");
   if (editMenu.hidden) {
@@ -397,6 +454,7 @@ try {
   }
 
   const nodeA = viewer.querySelector('[data-source-id="a"]');
+  exportMenu.open = true;
   nodeA.dispatchEvent(new MouseEvent("dblclick", {
     bubbles: true,
     cancelable: true,
@@ -407,10 +465,21 @@ try {
     "native node selection did not activate contextual edit actions",
   );
   const textDialog = viewer.querySelector("#textDialog");
+  await waitUntil(() => textDialog?.open && !exportMenu.open,
+    "host export menu obstructs native text editing");
   if (textDialog?.open) textDialog.close();
   const addEdgeButton = viewer.querySelector("#addEdge");
   if (addEdgeButton.hidden || viewer.querySelector("#editText").hidden) {
     throw new Error("selection-dependent native edit actions stayed hidden");
+  }
+  // Selection commands must remain reachable without a layout popover.
+  editMenu.open = false;
+  for (const action of [addEdgeButton, viewer.querySelector("#editText")]) {
+    const rect = action.getBoundingClientRect();
+    const hit = viewer.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    if (rect.height < 36 || !hit || !action.contains(hit)) {
+      throw new Error("Context action unreachable without opening layout: " + action.id);
+    }
   }
 
   addEdgeButton.click();
@@ -661,6 +730,7 @@ try {
     ("width", "height", "inset_left", "inset_right"),
     [
         (320, 700, 64, 80),
+        (320, 700, 64, 32),
         (320, 700, 0, 0),
         (320, 700, 44, 0),
         (320, 700, 0, 44),
@@ -814,14 +884,18 @@ const wait = async (predicate, label) => {
   ];
   const rects = controls.map((control) => control.getBoundingClientRect());
   const barRect = bar.getBoundingClientRect();
-  const dualNotch = innerWidth - safeLeft - safeRight < 210;
+  // The added 224px safe viewport wraps draw.io's four labeled actions,
+  // but native history + Export + Back still fit before adding Download.
+  const nativeWrapProbe = innerWidth === 320 && safeLeft === 64 && safeRight === 32;
+  const dualNotch = innerWidth - safeLeft - safeRight < 210 || nativeWrapProbe;
   if (
     barRect.height > (dualNotch ? 108 : 54)
     || (dualNotch && barRect.height < 80)
     || barRect.left < safeLeft - 0.5
     || barRect.right > innerWidth - safeRight + 0.5
   ) {
-    throw new Error("mobile workspace action bar enters safe area or fails to wrap");
+    throw new Error("mobile workspace action bar enters safe area or fails to wrap: "
+      + JSON.stringify({bar: barRect.toJSON(), controls: rects.map(rect => rect.toJSON())}));
   }
   const hostTopline = document.querySelector("body.workspace-active .topline")
     .getBoundingClientRect();
@@ -1011,6 +1085,34 @@ const wait = async (predicate, label) => {
     }
   }
   const nativeSelectionFooter = nativeDoc.querySelector(".viewer-foot");
+  if (!nativeSelectionFooter.hidden || nativeSelectionFooter.getClientRects().length) {
+    throw new Error("P2: contextual Native footer is visible without a selection");
+  }
+  const selectionWindow = nativeFrame.contentWindow;
+  const selectionViewport = nativeDoc.querySelector("#nativeViewport");
+  const selectionNode = nativeDoc.querySelector('[data-source-id="a"]');
+  const selectAt = target => {
+    const rect = target.getBoundingClientRect();
+    const capture = selectionWindow.Element.prototype.setPointerCapture;
+    const release = selectionWindow.Element.prototype.releasePointerCapture;
+    selectionWindow.Element.prototype.setPointerCapture = function () {};
+    selectionWindow.Element.prototype.releasePointerCapture = function () {};
+    try {
+      for (const type of ["pointerdown", "pointerup"]) {
+        target.dispatchEvent(new selectionWindow.PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 71, pointerType: "mouse",
+          isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
+          clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+        }));
+      }
+    } finally {
+      selectionWindow.Element.prototype.setPointerCapture = capture;
+      selectionWindow.Element.prototype.releasePointerCapture = release;
+    }
+  };
+  selectAt(selectionNode);
+  await wait(() => !nativeSelectionFooter.hidden && nativeSelectionFooter.getClientRects().length,
+    "P2: selecting a Native node did not expose its contextual footer");
   const nativeFooterRect = nativeSelectionFooter.getBoundingClientRect();
   if (nativeFrameRect.left + nativeFooterRect.left < hostedSafeLeft - 0.5
       || nativeFrameRect.left + nativeFooterRect.right > innerWidth - hostedSafeRight + 0.5) {
@@ -1026,6 +1128,9 @@ const wait = async (predicate, label) => {
   if (footerOverlapWidth > 0.5 && footerOverlapHeight > 0.5) {
     throw new Error("P2: host workspace toolbar obscures Native selection footer");
   }
+  selectAt(selectionViewport);
+  await wait(() => nativeSelectionFooter.hidden && !nativeSelectionFooter.getClientRects().length,
+    "P2: deselecting a Native node did not hide its contextual footer");
   const emptyNativeTools = document.querySelector(".workspace-tools-menu");
   if (!emptyNativeTools.hidden || getComputedStyle(emptyNativeTools).display !== "none") {
     throw new Error("native canvas shows an empty tools menu without :has()");
@@ -1131,11 +1236,9 @@ const wait = async (predicate, label) => {
       () => nativeWin.requestAnimationFrame(resolve)
     ));
     await waitFrame();
-    const barBeforeDrag = nativeDoc.querySelector(".viewer-bar").getBoundingClientRect().bottom;
-    const viewBeforeDrag = visualViewport();
-    const nodeRect = dragNode.getBoundingClientRect();
-    const startX = nodeRect.left + Math.max(1, nodeRect.width / 2);
-    const startY = nodeRect.top + Math.max(1, nodeRect.height / 2);
+    let nodeRect = dragNode.getBoundingClientRect();
+    let startX = nodeRect.left + Math.max(1, nodeRect.width / 2);
+    let startY = nodeRect.top + Math.max(1, nodeRect.height / 2);
     const fireDrag = (target, type, x, y) => target.dispatchEvent(
       new nativeWin.PointerEvent(type, {
         bubbles: true, cancelable: true, pointerId: 73, pointerType: "mouse",
@@ -1151,6 +1254,9 @@ const wait = async (predicate, label) => {
     const resetFit = async () => {
       nativeDoc.querySelector("#fitView").click();
       await waitFrame();
+      nodeRect = dragNode.getBoundingClientRect();
+      startX = nodeRect.left + Math.max(1, nodeRect.width / 2);
+      startY = nodeRect.top + Math.max(1, nodeRect.height / 2);
     };
     await resetFit();
     const holdView = dragCanvas.style.transform;
@@ -1230,6 +1336,10 @@ const wait = async (predicate, label) => {
     fireDrag(dragViewport, "pointerup", startX + 24, startY + 3);
     await resetFit();
 
+    // The interrupted gestures above change selection and fit reservations.
+    // The invariant is the world position immediately before this new drag.
+    const barBeforeDrag = nativeDoc.querySelector(".viewer-bar").getBoundingClientRect().bottom;
+    const viewBeforeDrag = visualViewport();
     fireDrag(dragNode, "pointerdown", startX, startY);
     fireDrag(dragViewport, "pointermove", startX + 24, startY + 3);
     await waitFrame();
@@ -1256,7 +1366,7 @@ const wait = async (predicate, label) => {
   }
   // Revealing Download can wrap the host bar, without resizing the iframe.
   // The Native viewer must then remeasure its footer and fitted content.
-  if (innerWidth === 320 && safeLeft === 64 && safeRight === 80) {
+  if (nativeWrapProbe || (innerWidth === 320 && safeLeft === 64 && safeRight === 80)) {
     nativeDoc.querySelector("#fitView").click();
     const oldHostFooter = parseFloat(
       nativeDoc.documentElement.style.getPropertyValue("--host-footer-bottom"));
@@ -1267,15 +1377,32 @@ const wait = async (predicate, label) => {
     document.querySelector('[data-export="svg"]').click();
     await wait(() => !document.querySelector("#downloadLink").hidden,
       "P2: Native SVG download could not be prepared");
-    await wait(() => document.querySelector(".workspace-bar").getBoundingClientRect().height
-      > oldHostBarHeight + 20, "P2: prepared download did not wrap host actions");
-    await wait(() => parseFloat(
-      nativeDoc.documentElement.style.getPropertyValue("--host-footer-bottom"))
-      > oldHostFooter + 30, "P2: Native fit still reserves the old host footer");
-    const updatedHostFooter = parseFloat(
-      nativeDoc.documentElement.style.getPropertyValue("--host-footer-bottom"));
-    if (!(updatedHostFooter > oldHostFooter + 30)) {
-      throw new Error("P2: Native fit failed to follow host action wrap");
+    await wait(() => !fitExport.open, "P2: export menu obscures prepared download");
+    // A very narrow dual notch already wraps because of the history buttons.
+    // Preserve that case's real download and safe-area checks, and exercise
+    // the original height-growth invariant on the separate 224px viewport.
+    if (nativeWrapProbe) {
+      await wait(() => document.querySelector(".workspace-bar").getBoundingClientRect().height
+        > oldHostBarHeight + 20, "P2: prepared download did not wrap host actions");
+      await wait(() => parseFloat(
+        nativeDoc.documentElement.style.getPropertyValue("--host-footer-bottom"))
+        > oldHostFooter + 30, "P2: Native fit still reserves the old host footer");
+    }
+    const currentHostBar = document.querySelector(".workspace-bar").getBoundingClientRect();
+    const currentHostStatus = document.querySelector(".topline").getBoundingClientRect();
+    const requiredFooter = Math.ceil(nativeFrame.getBoundingClientRect().bottom
+      - Math.min(currentHostBar.top, currentHostStatus.top)) + 8;
+    await wait(() => parseFloat(nativeDoc.documentElement.style.getPropertyValue("--host-footer-bottom"))
+      >= requiredFooter, "P2: Native fit does not reserve the actual host overlay");
+    const currentDownload = document.querySelector("#downloadLink");
+    const downloadBox = currentDownload.getBoundingClientRect();
+    const downloadHit = document.elementFromPoint(
+      downloadBox.left + downloadBox.width / 2, downloadBox.top + downloadBox.height / 2);
+    if (currentHostBar.left < safeLeft - 0.5
+        || currentHostBar.right > innerWidth - safeRight + 0.5
+        || downloadBox.width < 38 || downloadBox.height < 40
+        || !currentDownload.contains(downloadHit)) {
+      throw new Error("P2: native prepared download is outside safe area or not clickable");
     }
   }
   // Legacy font/layout actions must remain reachable in the exact dual-notch

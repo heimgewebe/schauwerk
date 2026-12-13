@@ -21,6 +21,7 @@ INDEX_HTML = r"""<!doctype html>
       </a>
       <div class="topline-meta">
         <span class="product-badge">Visueller Arbeitsraum</span>
+        <strong class="workspace-document-title" id="workspaceDocumentTitle" hidden></strong>
         <span class="status" id="status" role="status" aria-live="polite">Bereit</span>
       </div>
     </header>
@@ -29,8 +30,8 @@ INDEX_HTML = r"""<!doctype html>
       <div class="start-layout">
         <div class="intro">
           <p class="eyebrow">Schaubild</p>
-          <h1>Vom Gedanken zum Schaubild.</h1>
-          <p class="lede">Struktur rein, Schaubild auf. Öffne Mermaid, JSON Canvas, draw.io oder Schauwerk-Daten – direkt in einem Arbeitsraum.</p>
+          <h1>Schaubild öffnen oder erstellen</h1>
+          <p class="lede">Entwurf fortsetzen, eine Datei öffnen oder eine Struktur einfügen.</p>
           <div class="format-strip" role="group" aria-label="Unterstützte Eingaben">
             <span>Mermaid</span>
             <span>JSON Canvas</span>
@@ -38,7 +39,7 @@ INDEX_HTML = r"""<!doctype html>
           </div>
           <button class="restore-button" id="restoreButton" type="button" hidden>
             <span class="restore-icon" aria-hidden="true">↺</span>
-            Letzten lokalen Entwurf öffnen
+            <span>Letzten Entwurf fortsetzen<small id="restoreDraftName"></small></span>
           </button>
         </div>
 
@@ -46,7 +47,7 @@ INDEX_HTML = r"""<!doctype html>
           <div class="panel-heading">
             <div>
               <p class="panel-kicker">Neues Schaubild</p>
-              <h2>Was möchtest du sichtbar machen?</h2>
+              <h2>Struktur einfügen</h2>
             </div>
             <span class="shortcut-hint">⌘ / Ctrl + Enter</span>
           </div>
@@ -94,9 +95,13 @@ INDEX_HTML = r"""<!doctype html>
     </section>
 
     <section class="workspace" id="workspace" hidden>
-      <nav class="workspace-bar" aria-label="Schaubildaktionen">
+      <nav class="workspace-bar" aria-label="Dokumentaktionen">
+        <div class="native-history-controls" id="nativeHistoryControls" role="group" aria-label="Änderungsverlauf" hidden>
+          <button class="button compact" id="nativeUndoButton" type="button" disabled title="Letzte Änderung rückgängig machen (Strg/⌘+Z)" aria-label="Rückgängig">↶</button>
+          <button class="button compact" id="nativeRedoButton" type="button" disabled title="Änderung wiederholen (Strg/⌘+Umschalt+Z)" aria-label="Wiederholen">↷</button>
+        </div>
         <details class="workspace-menu workspace-tools-menu" name="workspace-menu">
-          <summary class="button compact" aria-label="Tools (Werkzeuge)" title="Werkzeuge"><span class="workspace-menu-label">Tools</span></summary>
+          <summary class="button compact" aria-label="Werkzeuge" title="Werkzeuge"><span class="workspace-menu-label">Werkzeuge</span></summary>
           <div class="workspace-popover workspace-tools-popover">
             <div class="font-controls" role="group" aria-label="Schriftgröße">
               <button class="button compact tool-button" id="fontDecreaseButton" type="button" aria-label="Schriftgröße der Auswahl verkleinern" title="Ausgewählte Beschriftungen verkleinern">A−</button>
@@ -109,10 +114,7 @@ INDEX_HTML = r"""<!doctype html>
               <button class="button compact" id="contentEditButton" type="button" hidden>Inhalt</button>
               <button class="button compact ghost" id="legacyEditButton" type="button" hidden>Kompatibilität</button>
               <button class="button compact ghost" id="d2PreviewButton" type="button" hidden aria-haspopup="dialog" aria-controls="d2PreviewDialog">D2 / TALA ansehen</button>
-              <div class="native-history-controls" id="nativeHistoryControls" role="group" aria-label="Änderungsverlauf" hidden>
-                <button class="button compact" id="nativeUndoButton" type="button" disabled title="Letzte Änderung rückgängig machen (Strg/⌘+Z)">Rückgängig</button>
-                <button class="button compact" id="nativeRedoButton" type="button" disabled title="Änderung wiederholen (Strg/⌘+Umschalt+Z)">Wiederholen</button>
-              </div>
+
             </div>
           </div>
         </details>
@@ -122,9 +124,9 @@ INDEX_HTML = r"""<!doctype html>
         <details class="workspace-menu workspace-export-menu" name="workspace-menu">
           <summary class="button compact"><span class="workspace-menu-label">Export</span></summary>
           <div class="workspace-popover workspace-output">
-            <button class="button compact" id="projectButton" type="button">Projekt</button>
-            <button class="button compact output-button" data-export="png" type="button">PNG</button>
-            <button class="button compact output-button" data-export="svg" type="button">SVG</button>
+            <section class="export-purpose" aria-label="Drucken und PDF">
+              <strong>Drucken / PDF</strong>
+              <div class="export-fields">
             <label class="export-setting">Papierformat
               <select id="pdfPaperSize"><option value="A4" selected>A4</option><option value="A3">A3</option></select>
             </label>
@@ -145,9 +147,27 @@ INDEX_HTML = r"""<!doctype html>
             <label class="export-setting">Zielschrift im Vektordruck
               <select id="pdfTargetFont"><option value="8">8 pt</option><option value="9" selected>9 pt</option><option value="10">10 pt</option><option value="12">12 pt</option><option value="14">14 pt</option></select>
             </label>
-            <button class="button compact output-button" data-export="pdf" type="button" title="PDF als hochaufgelöstes Bild herunterladen">PDF (Bild)</button>
+              </div>
+              <output id="pdfPreviewSummary" class="export-preview" aria-live="polite"></output>
+              <div class="export-actions">
             <button class="button compact output-button" data-export="pdf-vector" type="button" title="Vektorgrafik im Druckdialog als PDF speichern">PDF (Vektor)</button>
+            <button class="button compact output-button" data-export="pdf" type="button" title="PDF als hochaufgelöstes Bild herunterladen">PDF (Bild)</button>
+              </div>
+            </section>
+            <section class="export-purpose" aria-label="Weiterbearbeiten">
+              <strong>Weiterbearbeiten</strong>
+              <div class="export-actions">
+            <button class="button compact" id="projectButton" type="button">Projekt</button>
+              </div>
+            </section>
+            <section class="export-purpose" aria-label="Grafik und Offline-Ansicht">
+              <strong>Grafik / Offline ansehen</strong>
+              <div class="export-actions">
+            <button class="button compact output-button" data-export="svg" type="button">SVG</button>
+            <button class="button compact output-button" data-export="png" type="button">PNG</button>
             <button class="button compact output-button" id="offlineHtmlButton" data-export="html-offline" type="button" hidden title="Einzelne HTML-Datei zum Ansehen ohne Netzwerk: Verschieben, Zoomen, Suchen (nur für JSON-Canvas-Dokumente)">HTML (offline)</button>
+              </div>
+            </section>
           </div>
         </details>
 
@@ -317,14 +337,14 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 h1 {
   max-width: 720px;
   margin: 12px 0 0;
-  font-size: clamp(3rem, 6.8vw, 6.9rem);
-  line-height: 0.89;
-  letter-spacing: -0.068em;
+  font-size: clamp(1.75rem, 3.2vw, 3rem);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
   text-wrap: balance;
 }
 .lede {
   max-width: 650px;
-  margin: 25px 0 0;
+  margin: 12px 0 0;
   color: var(--muted);
   font-size: clamp(1.02rem, 1.7vw, 1.28rem);
   line-height: 1.55;
@@ -369,8 +389,8 @@ h1 {
 .paste-box { display: block; margin-top: 20px; }
 .paste-box textarea {
   width: 100%;
-  min-height: 280px;
-  max-height: 52vh;
+  min-height: 180px;
+  max-height: 48vh;
   resize: vertical;
   border: 1px solid var(--line-strong);
   border-radius: 18px;
@@ -606,6 +626,49 @@ h1 {
   gap: 5px;
 }
 .workspace-tools-popover { display: grid; gap: 6px; }
+.native-history-controls { display: flex; gap: 3px; flex: 0 0 auto; }
+.native-history-controls .button { min-width: 40px; padding-inline: 8px; font-size: 1.05rem; }
+.workspace-bar { flex-wrap: wrap; }
+.workspace-document-title {
+  max-width: min(42vw, 520px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--ink);
+  padding: 5px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+body.workspace-active .topline-meta { flex-wrap: wrap; gap: 4px; max-width: 88vw; }
+#restoreDraftName { display: block; font-size: .75rem; font-weight: 500; color: var(--muted); overflow-wrap: anywhere; }
+.restore-button { min-height: 44px; }
+.workspace-popover.workspace-output {
+  display: grid;
+  width: min(420px, calc(100vw - 20px));
+  justify-content: stretch;
+  align-items: stretch;
+  max-height: min(68dvh, 550px);
+  overflow-y: auto;
+  padding: 12px;
+  gap: 10px;
+}
+.export-purpose { display: grid; gap: 7px; min-width: 0; }
+.export-purpose + .export-purpose { border-top: 1px solid var(--line); padding-top: 9px; }
+.export-purpose > strong { color: var(--ink); font-size: .84rem; }
+.export-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); gap: 6px; }
+.export-fields .export-setting { min-width: 0; width: 100%; }
+.export-fields select { width: 100%; max-width: 100%; min-width: 0; }
+.export-fields #semanticPrintControls { grid-column: 1 / -1; }
+.export-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.export-actions [data-export="pdf-vector"] { color: var(--ink); border-color: var(--accent); }
+.export-preview { color: var(--muted); font-size: .77rem; line-height: 1.45; }
+@media (pointer: coarse) {
+  .native-history-controls .button { min-width: 44px; min-height: 44px; }
+  .workspace-bar .button.compact, .workspace-menu > summary, .workspace-bar .download-link { min-height: 44px; }
+  .export-fields select, .primary-actions .button { min-height: 44px; }
+}
 .workspace-bar .button.compact,
 .workspace-bar .download-link,
 .workspace-menu > summary { min-height: 40px; }
@@ -806,6 +869,13 @@ body.workspace-active .topline {
 body.workspace-active .brand,
 body.workspace-active .product-badge { display: none; }
 body.workspace-active .topline-meta { margin-left: 0; }
+@media (min-width: 760px) {
+  body.workspace-active .topline { bottom: var(--workspace-bar-bottom); max-width: 44vw; }
+  body.workspace-active .topline-meta { max-width: 44vw; }
+  body.workspace-active .workspace-document-title { max-width: 18vw; }
+  body.workspace-active .status { max-width: 29vw; }
+}
+body:not(.workspace-active) .workspace-document-title { display: none; }
 body.workspace-active .status {
   max-width: min(42vw, 520px);
   box-shadow: 0 5px 18px rgba(0, 0, 0, 0.14);
@@ -814,7 +884,7 @@ body.workspace-active .status {
 
 @media (max-width: 1180px) {
   .start-layout { grid-template-columns: minmax(0, 0.78fr) minmax(400px, 1.22fr); gap: 42px; }
-  h1 { font-size: clamp(3rem, 7.8vw, 5.8rem); }
+  h1 { font-size: clamp(1.75rem, 3.2vw, 3rem); }
 }
 
 @media (max-width: 1024px) {
@@ -822,9 +892,9 @@ body.workspace-active .status {
 }
 
 @media (max-width: 900px) {
-  .start-card { align-items: start; padding-top: 38px; padding-bottom: 38px; }
-  .start-layout { grid-template-columns: minmax(0, 1fr); gap: 30px; }
-  h1 { max-width: 760px; font-size: clamp(3.5rem, 12.5vw, 6.1rem); }
+  .start-card { align-items: start; padding-top: 22px; padding-bottom: 24px; }
+  .start-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  h1 { max-width: 760px; font-size: clamp(1.75rem, 4vw, 2.5rem); }
   .lede { max-width: 720px; }
   .format-strip { margin-top: 20px; }
   .restore-button { margin-top: 20px; }
@@ -836,6 +906,13 @@ body.workspace-active .status {
   .brand-mark { width: 34px; height: 34px; border-radius: 11px; }
   .brand-copy small { display: none; }
   .status { max-width: 42vw; border: 0; padding-inline: 0; background: transparent; font-size: 0.72rem; }
+  body.workspace-active .topline-meta {
+    max-width: calc(
+      100vw - max(8px, env(safe-area-inset-left))
+      - max(8px, env(safe-area-inset-right))
+    );
+  }
+  body.workspace-active .workspace-document-title { max-width: 100%; }
   body.workspace-active .status {
     /* Two host notches reduce the usable status width as well as the toolbar. */
     max-width: min(
@@ -848,16 +925,16 @@ body.workspace-active .status {
     padding: 6px 9px;
     background: rgba(255, 255, 255, 0.9);
   }
-  .start-card { padding: 27px 12px 22px; }
-  .start-layout { gap: 20px; }
-  h1 { margin-top: 9px; font-size: clamp(2.85rem, 13.2vw, 4rem); line-height: 0.92; }
+  .start-card { padding: 14px 12px 18px; }
+  .start-layout { gap: 14px; }
+  h1 { margin-top: 9px; font-size: clamp(1.5rem, 6vw, 2rem); line-height: 1.12; }
   .lede { margin-top: 14px; font-size: 0.96rem; }
   .format-strip { margin-top: 14px; gap: 6px; }
   .format-strip span { padding: 6px 8px; font-size: 0.7rem; }
   .import-panel { padding: 17px; border-radius: 21px; }
   .panel-heading { gap: 10px; }
   .shortcut-hint { display: none; }
-  .paste-box textarea { min-height: 160px; max-height: 36vh; padding: 14px; border-radius: 14px; }
+  .paste-box textarea { min-height: 120px; max-height: 36vh; padding: 14px; border-radius: 14px; }
   .primary-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .primary-actions .button { width: 100%; }
   .primary-actions .button.primary { grid-column: 1 / -1; }
@@ -928,11 +1005,12 @@ body.workspace-active .status {
   .workspace-bar .workspace-menu > summary.button.compact {
     min-width: 42px;
     padding-inline: 0;
-    font-size: 0.78rem;
+    font-size: max(12px, 0.75rem);
   }
   .workspace-bar .workspace-close {
-    min-width: 50px;
-    padding-inline: 5px;
+    min-width: 44px;
+    font-size: max(12px, 0.75rem);
+    padding-inline: 4px;
   }
   .primary-actions { grid-template-columns: minmax(0, 1fr); }
   .primary-actions .button.primary { grid-column: auto; }
@@ -962,6 +1040,13 @@ body.workspace-active .status {
   .workspace-tools-popover .font-controls { flex-wrap: wrap; }
 }
 
+@media (pointer: coarse) {
+  body.workspace-active .workspace-bar .button.compact,
+  body.workspace-active .workspace-menu > summary,
+  body.workspace-active .workspace-bar .download-link,
+  .export-actions .button { min-height: 44px; }
+  .export-fields select { min-height: 44px; font-size: 16px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
@@ -2051,7 +2136,17 @@ function invalidateLoadIntents() {
   return loadIntentGeneration;
 }
 
-function setStatus(message) { elements.status.textContent = message; }
+function syncWorkspaceTitle() {
+  const title = document.querySelector("#workspaceDocumentTitle");
+  title.textContent = currentTitle || "Schaubild";
+  title.title = title.textContent;
+  title.hidden = !document.body.classList.contains("workspace-active");
+}
+function setStatus(message) {
+  elements.status.textContent = message;
+  syncWorkspaceTitle();
+  updatePdfPreviewSummary();
+}
 function setError(message) {
   elements.error.textContent = message || "";
   elements.error.hidden = !message;
@@ -2083,8 +2178,6 @@ function pushNativeHistory(stack, snapshot) {
 function syncNativeHistoryControls() {
   const native = activeEngine === "native";
   const nativeCanvas = native && Boolean(currentNativeCanvas);
-  const historyAvailable = nativeCanvas &&
-    (nativeUndoStack.length > 0 || nativeRedoStack.length > 0);
   elements.nativeHistoryControls.hidden = !nativeCanvas;
   const blocked = nativeHistoryBusy || nativeHistoryObservationMode ||
     !nativeFrameReady || !editorReady || nativeCanvasRenderStale || !nativeCanvas;
@@ -2096,7 +2189,7 @@ function syncNativeHistoryControls() {
   elements.offlineHtmlButton.disabled = !nativeCanvas || !editorReady || nativeCanvasRenderStale;
   const toolsMenu = document.querySelector(".workspace-tools-menu");
   if (toolsMenu instanceof HTMLDetailsElement) {
-    toolsMenu.hidden = native && !(currentRepresentation || currentLegacyXml || historyAvailable);
+    toolsMenu.hidden = native && !(currentRepresentation || currentLegacyXml);
     if (toolsMenu.hidden) toolsMenu.open = false;
   }
   syncWorkspaceMenuOpenState();
@@ -2756,6 +2849,11 @@ function readLatestDraft() {
     : { ...legacy, kind: "legacy" };
 }
 
+function syncRestoreButton(draft = readLatestDraft()) {
+  elements.restoreButton.hidden = !draft;
+  document.querySelector("#restoreDraftName").textContent = draft ? (draft.title || "Schaubild") : "";
+}
+
 function clearPreparedDownload() {
   if (preparedDownloadUrl !== null) {
     URL.revokeObjectURL(preparedDownloadUrl);
@@ -2862,6 +2960,7 @@ function showStart() {
   clearPreparedDownload();
   elements.workspace.hidden = true;
   elements.startView.hidden = false;
+  syncRestoreButton();
   setError("");
   setStatus(draftSaved ? "Entwurf lokal gesichert"
     : hasDocument ? "Ungesicherter Entwurf verlassen · vorheriger Speicherstand unverändert" : "Bereit");
@@ -2872,6 +2971,7 @@ function showWorkspace() {
   elements.startView.hidden = true;
   elements.workspace.hidden = false;
   setWorkspaceActive(true);
+  syncWorkspaceTitle();
 }
 
 function prepareInput(raw, title = "Schaubild") {
@@ -3605,7 +3705,7 @@ function compactNativeExportViewBox(svg, clone) {
     // extent is not an authoritative basis for cropping.
     if (Number(svg.getAttribute("width")) !== width
         || Number(svg.getAttribute("height")) !== height) return;
-    const rootMatrix = svg.getScreenCTM();
+    const rootMatrix = svg.getCTM();
     if (!rootMatrix) return;
     const inverse = rootMatrix.inverse();
     const strict = clone.classList.contains("is-relevance-only");
@@ -3626,7 +3726,7 @@ function compactNativeExportViewBox(svg, clone) {
           && Number(element.getAttribute("height")) === height && x === 0 && y === 0) continue;
       if (typeof element.getBBox !== "function" || element.querySelector("[filter], [mask]")
           || element.hasAttribute("filter") || element.hasAttribute("mask")) return;
-      const matrix = element.getScreenCTM();
+      const matrix = element.getCTM();
       if (!matrix) return;
       const local = inverse.multiply(matrix);
       const box = element.getBBox();
@@ -3646,10 +3746,11 @@ function compactNativeExportViewBox(svg, clone) {
     // SVG getBBox does not reliably include marker/stroke extents in Safari.
     // 24 user units retain the renderer's bounded arrowheads and strokes.
     const inset = 24;
-    const left = Math.max(x, Math.floor(minX - inset));
-    const top = Math.max(y, Math.floor(minY - inset));
-    const right = Math.min(x + width, Math.ceil(maxX + inset));
-    const bottom = Math.min(y + height, Math.ceil(maxY + inset));
+    const stable = value => Math.abs(value - Math.round(value)) < 1e-7 ? Math.round(value) : value;
+    const left = Math.max(x, Math.floor(stable(minX) - inset));
+    const top = Math.max(y, Math.floor(stable(minY) - inset));
+    const right = Math.min(x + width, Math.ceil(stable(maxX) + inset));
+    const bottom = Math.min(y + height, Math.ceil(stable(maxY) + inset));
     if (!(right > left && bottom > top)) return;
     const w = right - left, h = bottom - top;
     if (w >= width && h >= height) return;
@@ -4338,6 +4439,55 @@ function buildPrintTextAppendixWithCoverage(printDocument, vector, representatio
   return section.children.length > 1 ? section : null;
 }
 
+function updatePdfPreviewSummary() {
+  const menu = document.querySelector(".workspace-export-menu");
+  const output = document.querySelector("#pdfPreviewSummary");
+  if (!menu?.open || !output) return;
+  output.textContent = "";
+  if (activeEngine !== "native" || !editorReady || nativeCanvasRenderStale) {
+    output.textContent = activeEngine === "native"
+      ? "Druckvorschau verfügbar, sobald die aktuelle Darstellung bereit ist."
+      : "Bild-PDF für den Kompatibilitätseditor.";
+    return;
+  }
+  try {
+    const source = serializeNativeFrameSvg({
+      stripInputDigest: currentNativeCanvas
+        ? nativeCanvasDiffersFromRendered(currentNativeCanvas)
+        : true,
+      compact: true,
+    });
+    if (!source) return;
+    const vector = new DOMParser().parseFromString(source, "image/svg+xml").documentElement;
+    if (vector.localName !== "svg") return;
+    const options = readPdfOptions();
+    const overview = printOverviewMetrics(vector, options);
+    if (!overview) {
+      output.textContent = "Druckvorschau: Grafikgröße noch nicht verfügbar.";
+      return;
+    }
+    const orientation = overview.page.pageClass.includes("-portrait-") ? "Hochformat" : "Querformat";
+    const font = overview.minimumPt === null
+      ? "keine messbare Schriftgröße"
+      : "ca. " + overview.minimumPt.toFixed(1).replace(".", ",") + " pt";
+    output.textContent = "Gesamtübersicht: 1 Grafikseite · " + orientation + " · " + font + ".";
+    const plan = planReadableTiles(vector, {
+      ...options,
+      protectedBoxes: printProtectedBoxes(elements.frame.contentDocument?.querySelector("#nativeDiagram")),
+    });
+    if (plan?.tooDense) output.textContent += " Lesefassung: Zielschrift benötigt mehr als 16 Seiten.";
+    else if (plan) {
+      const direction = plan.pageClass.includes("-portrait-") ? "Hochformat" : "Querformat";
+      output.textContent += " Lesefassung: " + (plan.rows * plan.columns) + " Grafikseiten · " + direction + " · Ziel " + options.targetFont + " pt.";
+      if (plan.uncovered.length) output.textContent += " Volltextanhang an Seitengrenzen möglich.";
+    }
+    if (vector.querySelector("[data-text-truncated=true]")) output.textContent += " Gekürzte Texte können zusätzliche Anhangseiten benötigen.";
+  } catch (_) {
+    output.textContent += (output.textContent ? " " : "")
+      + "Details zur Schriftgröße und Seitenzahl in der Druckvorschau.";
+  }
+}
+
 /** Print the live native SVG as vectors; no JPEG embedding or server dependency. */
 function printNativeVectorPdf() {
   if (activeEngine !== "native") {
@@ -4586,6 +4736,11 @@ window.addEventListener("message", (event) => {
   if (!message) return;
 
   if (event.origin === window.location.origin) {
+    if (message.event === "native-editor-interaction") {
+      for (const menu of document.querySelectorAll(".workspace-menu[open]")) menu.open = false;
+      syncWorkspaceMenuOpenState();
+      return;
+    }
     if (message.event === "native-document-change") {
       if (
         message.document &&
@@ -4900,6 +5055,7 @@ for (const control of [elements.contentCloseButton, elements.contentCancelButton
 }
 document.querySelectorAll(".workspace-menu").forEach((menu) => {
   menu.addEventListener("toggle", syncWorkspaceMenuOpenState);
+  if (menu.classList.contains("workspace-export-menu")) menu.addEventListener("toggle", updatePdfPreviewSummary);
 });
 // Existing UI-state paths keep action-bar overlay clearance synchronized.
 window.addEventListener("resize", syncWorkspaceBarHeight);
@@ -4924,6 +5080,9 @@ elements.projectButton.addEventListener("click", () => {
 });
 for (const id of ["pdfPaperSize", "pdfOrientation", "pdfMargin", "semanticPrintFont"]) {
   document.getElementById(id).addEventListener("change", syncSemanticPrintState);
+}
+for (const id of ["pdfPaperSize", "pdfOrientation", "pdfMargin", "pdfTargetFont"]) {
+  document.getElementById(id).addEventListener("change", updatePdfPreviewSummary);
 }
 document.querySelector("#semanticPrintButton").addEventListener("click", () => { void rebuildSemanticPrintLayout(true); });
 document.querySelector("#semanticStandardButton").addEventListener("click", () => { void rebuildSemanticPrintLayout(false); });
@@ -4989,7 +5148,7 @@ if (initialQuery.get("new") === "1") {
 }
 
 void discoverD2Preview();
-elements.restoreButton.hidden = !readLatestDraft();
+syncRestoreButton();
 """
 
 ASSETS = {

@@ -2060,8 +2060,11 @@ try {
   const editText = document.querySelector("#editText");
   const addNode = document.querySelector("#addNode");
   if (!node || !toggle || !reset || !edge) throw new Error("viewer fixture incomplete");
+  const hosted = window.parent !== window;
+  const editingLabel = hosted ? "Bearbeiten ⇄" : "Beobachten";
+  const observingLabel = hosted ? "Lesen ⇄" : "Bearbeiten";
   await waitUntil(
-    () => canvas.style.transform.includes("scale(") && toggle.textContent === "Beobachten",
+    () => canvas.style.transform.includes("scale(") && toggle.textContent === editingLabel,
     "initial viewer not ready",
   );
   // A local layout sentinel makes accidental reset/persistence observable.
@@ -2080,7 +2083,7 @@ try {
 
   toggle.click();
   if (toggle.getAttribute("aria-pressed") !== "true"
-      || toggle.textContent !== "Bearbeiten"
+      || toggle.textContent !== observingLabel
       || !reset.disabled
       || edit.hidden !== true
       || !viewport.classList.contains("is-observing")) {
@@ -2149,7 +2152,7 @@ try {
 
   toggle.click();
   if (toggle.getAttribute("aria-pressed") !== "false"
-      || toggle.textContent !== "Beobachten"
+      || toggle.textContent !== editingLabel
       || reset.disabled
       || (edit.hidden && window.parent !== window)) {
     throw new Error("editing was not restored after observation mode");

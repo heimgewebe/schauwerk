@@ -388,7 +388,7 @@ def test_native_viewer_build_is_deterministic_and_keeps_semantic_truth_read_only
     assert "Verbindungsaktion abgebrochen" in escape_handler
     assert "touch-action: none" in styles
     assert '<details class="edit-controls document-only" hidden>' in index
-    assert "<summary>Bearbeiten</summary>" in index
+    assert "<summary>Layout</summary>" in index
     assert 'id="resetLayout" class="icon-control"' in index
     assert 'aria-label="Positionen zurücksetzen"' in index
     assert ".viewer-stage {" in styles
@@ -422,7 +422,10 @@ def test_native_viewer_build_is_deterministic_and_keeps_semantic_truth_read_only
     assert "Math.ceil(barRect?.left || 0) + FIT_OVERLAY_CLEARANCE" in app
     assert "viewport.clientWidth - (barRect?.right ?? viewport.clientWidth)" in app
     assert "return { top, right, bottom, left };" in app
-    assert "viewport.clientHeight - (footRect?.top ?? viewport.clientHeight)" in app
+    assert (
+        "viewport.clientHeight - (footRect?.height > 0 ? footRect.top : viewport.clientHeight)"
+        in app
+    )
     assert "const fitPadding = embeddedNativeViewer" in app
     assert "? embeddedViewportFitPadding()" in app
     assert ": standaloneViewportFitPadding();" in app

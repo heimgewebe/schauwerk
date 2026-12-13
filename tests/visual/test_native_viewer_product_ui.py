@@ -21,7 +21,11 @@ def test_native_viewer_uses_compact_accessible_overlay_controls(tmp_path: Path) 
     assert "Arbeitsfläche" in html
     assert 'class="view-controls"' in html
     assert '<details class="edit-controls document-only" hidden>' in html
-    assert "<summary>Bearbeiten</summary>" in html
+    assert "<summary>Layout</summary>" in html
+    assert 'id="selectionActions"' in html
+    assert 'id="readFocus"' in html
+    assert html.index('id="selectionActions"') < html.index('id="editText"')
+    assert html.count('id="editText"') == 1
     assert 'id="resetLayout" class="icon-control"' in html
     assert 'aria-label="Positionen zurücksetzen"' in html
     assert ">↺</button>" in html

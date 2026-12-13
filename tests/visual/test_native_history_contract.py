@@ -119,7 +119,8 @@ try {
       !add.hidden && !add.disabled &&
       viewer.querySelector("#status")?.textContent?.includes("Ansicht angepasst");
   }, "Native viewer startup acknowledgement did not unlock editing");
-  if (!menu.hidden || !undo.disabled || !redo.disabled) {
+  if (!menu.hidden || !undo.disabled || !redo.disabled
+      || !undo.getClientRects().length || !redo.getClientRects().length) {
     throw new Error("Empty native workspace exposed enabled history");
   }
   if (!frameDoc().querySelector("#observationMode")) {
@@ -142,7 +143,10 @@ try {
     document.querySelector("#nativeRetryButton")?.hidden &&
     !document.querySelector("#editorFrame")?.inert,
     "Successful rebuild retry did not commit the undo preimage");
-  if (menu.hidden || !redo.disabled) throw new Error("New edit history state invalid");
+  if (!menu.hidden || !redo.disabled
+      || !undo.getClientRects().length || !redo.getClientRects().length) {
+    throw new Error("Direct edit history state invalid");
+  }
 
   // A rejected user import must preserve the currently active history.
   document.querySelector("#sourceInput").value = "{invalid json";
