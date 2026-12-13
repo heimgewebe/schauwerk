@@ -1002,15 +1002,18 @@ body.workspace-active .status {
 }
 
 @media (max-width: 420px) {
+  /* Keep the four labeled compatibility actions in a 270px safe width.
+     Preserve the download caption reserve and let genuinely narrow bars wrap. */
+  .workspace-bar { gap: 2px; }
   .workspace-bar .workspace-menu > summary.button.compact {
     min-width: 42px;
     padding-inline: 0;
     font-size: max(12px, 0.75rem);
   }
-  .workspace-bar .workspace-close {
+  .workspace-bar .workspace-close.button.compact {
     min-width: 44px;
     font-size: max(12px, 0.75rem);
-    padding-inline: 4px;
+    padding-inline: 2px;
   }
   .primary-actions { grid-template-columns: minmax(0, 1fr); }
   .primary-actions .button.primary { grid-column: auto; }
