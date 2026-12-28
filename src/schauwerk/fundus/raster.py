@@ -11,7 +11,7 @@ from .errors import FundusError
 from .media import inspect_media
 
 RASTER_PROFILE = "raster.png.rgba.v1"
-PILLOW_REQUIRED_VERSION = "12.2.0"
+PILLOW_REQUIRED_VERSION = "12.3.0"
 MAX_RASTER_PIXELS = 16_000_000
 MAX_RASTER_OUTPUT_BYTES = 16 * 1024 * 1024
 SUPPORTED_RASTER_MEDIA_TYPES = {"image/png", "image/jpeg", "image/webp"}
