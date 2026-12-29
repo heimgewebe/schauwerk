@@ -84,7 +84,7 @@ def test_fundus_wheel_contains_runtime_and_runs_without_source_tree(tmp_path: Pa
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = archive.read(metadata_name).decode("utf-8")
-    assert "Pillow==12.2.0" in metadata
+    assert "Pillow==12.3.0" in metadata
     assert "Provides-Extra: trace" in metadata
     assert "vtracer==0.6.15" in metadata
 

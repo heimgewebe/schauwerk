@@ -71,7 +71,7 @@ def test_vtracer_adapter_is_deterministic_sanitized_and_digest_bound(tmp_path: P
     assert first["toolchain"]["adapter"] == "vtracer"
     assert first["toolchain"]["vtracer"] == "0.6.15"
     assert first["toolchain"]["trace_input_adapter"] == "pillow"
-    assert first["toolchain"]["pillow"] == "12.2.0"
+    assert first["toolchain"]["pillow"] == "12.3.0"
     assert first["toolchain"]["path_precision"] == 3
 
     output = Path(first["build_dir"]) / "vector.svg"

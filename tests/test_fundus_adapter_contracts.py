@@ -90,17 +90,17 @@ def test_doctor_reports_selected_adapter_profiles(tmp_path: Path) -> None:
         "trace.vtracer.alpha-mask.v1",
     ]
     assert result["adapters"]["raster"]["implementation"] == "pillow"
-    assert result["adapters"]["raster"]["required_version"] == "12.2.0"
+    assert result["adapters"]["raster"]["required_version"] == "12.3.0"
     assert result["adapters"]["trace"]["required_version"] == "0.6.15"
 
 
 def test_pillow_version_mismatch_fails_closed(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(raster_module, "PILLOW_RUNTIME_VERSION", "12.3.0")
+    monkeypatch.setattr(raster_module, "PILLOW_RUNTIME_VERSION", "12.2.0")
 
     status = raster_module.raster_adapter_status()
     assert status["available"] is False
-    assert status["required_version"] == "12.2.0"
-    with pytest.raises(FundusError, match="requires version 12.2.0"):
+    assert status["required_version"] == "12.3.0"
+    with pytest.raises(FundusError, match="requires version 12.3.0"):
         raster_module.normalize_raster(b"not-decoded", profile="raster.png.rgba.v1")
 
     fundus = Fundus(
